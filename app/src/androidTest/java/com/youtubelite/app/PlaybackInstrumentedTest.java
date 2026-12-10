@@ -63,6 +63,10 @@ public class PlaybackInstrumentedTest {
             }catch(Exception e){throw new AssertionError(e);}});
             waitFor(scenario,"document.documentElement.classList.contains('yl-pip')");
             assertEquals("true",js(scenario,"!document.querySelector('video').paused"));
+            double miniStart=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
+            scenario.onActivity(a->{try{java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("moveMini",float.class,float.class);m.setAccessible(true);m.invoke(a,24f,24f);assertTrue(((WebView)field(a,"web")).getTranslationX()>=0);}catch(Exception e){throw new AssertionError(e);}});
+            SystemClock.sleep(3500);
+            assertTrue("Mini video keeps advancing while moved",Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"))>miniStart);
             scenario.onActivity(a->{try{
                 java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("exitMiniPlayer",boolean.class);m.setAccessible(true);m.invoke(a,false);
                 assertEquals(Boolean.FALSE,field(a,"miniActive"));assertNull(field(a,"browseWeb"));

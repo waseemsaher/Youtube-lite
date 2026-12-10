@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const dir='app/src/main/assets/';
 const get=n=>fs.readFileSync(dir+n,'utf8');
-for(const n of ['ads.js','focus.js','playback.js']) new vm.Script(get(n));
+for(const n of ['ads.js','focus.js','playback.js','browse.js']) new vm.Script(get(n));
 const c=vm.createContext({});
 vm.runInContext('window=globalThis;top=window;',c);
 vm.runInContext(get('ads.js'),c);
@@ -52,3 +52,17 @@ console.log('Native media command regression tests passed.');
 assert.ok(src.includes('METADATA_KEY_ALBUM_ART'));assert.ok(src.includes('enterMiniPlayer'));assert.ok(src.includes('destroyBrowse'));console.log('Artwork and mini player integration checks passed.');
 
 assert.ok(src.includes('detailsPending'));assert.ok(src.includes('artworkCache'));assert.ok(src.includes('savePosition(false)'));console.log('Performance integration checks passed.');
+
+// A play event followed immediately by another pause must not refill the recovery budget.
+p.__ylSetNativeBackground(false);p.__ylMediaCommand('play',0);p.__ylSetMiniMode(true);
+let initialResume=resumeCount;
+for(let i=0;i<3;i++){video.paused=true;listeners.pause();assert.equal(tasks.length,1);tasks.shift()();}
+video.paused=true;listeners.pause();assert.equal(tasks.length,0);assert.equal(resumeCount-initialResume,3);assert.ok(msgs.includes('recovery-failed'));
+p.__ylMediaCommand('pause',0);assert.equal(tasks.length,0);
+p.__ylSetMiniMode(false);
+assert.ok(src.includes('moveMini('));assert.ok(src.includes('browseOnlyScript'));assert.ok(src.includes('mediaRevision'));
+const b=vm.createContext({document:{addEventListener(){},querySelectorAll(){return[]},readyState:'complete'},HTMLMediaElement:function(){}});
+vm.runInContext('window=globalThis;top=window;HTMLMediaElement.prototype.play=function(){throw Error("unexpected native playback")}',b);
+vm.runInContext(get('browse.js'),b);
+assert.doesNotThrow(()=>vm.runInContext('new HTMLMediaElement().play()',b));
+console.log('Compact recovery budget, explicit pause, floating controls and browse media isolation tests passed.');

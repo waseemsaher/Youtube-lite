@@ -7,7 +7,7 @@
   var lastPath = '';
   // Keep the existing video element and its decoder; expand its ancestor chain
   // in PiP so player wrappers cannot clip the video to a portrait page.
-  var pipMarked=[];
+  var pipMarked=[],pipVideo=null;
   var pipStyle=document.createElement('style');
   pipStyle.textContent='html.yl-pip,html.yl-pip body{margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important;width:100%!important;height:100%!important}'+
     'html.yl-pip .yl-pip-path{position:static!important;display:block!important;overflow:visible!important;clip:auto!important;clip-path:none!important;contain:none!important;transform:none!important;filter:none!important;perspective:none!important;width:auto!important;height:auto!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important}'+
@@ -16,9 +16,10 @@
   (document.head||document.documentElement).appendChild(pipStyle);
   function clearPip(){pipMarked.forEach(function(x){x.classList.remove('yl-pip-path','yl-pip-hidden','yl-pip-video');});pipMarked=[];}
   window.__ylPipLayout=function(active){
-    clearPip();document.documentElement.classList.toggle('yl-pip',active);
-    if(!active)return;
-    var v=document.querySelector('video');if(!v)return;
+    var v=active?document.querySelector('video'):null;
+    if(active&&v&&pipVideo===v&&document.documentElement.classList.contains('yl-pip'))return;
+    clearPip();pipVideo=v;document.documentElement.classList.toggle('yl-pip',active);
+    if(!active||!v)return;
     v.classList.add('yl-pip-video');pipMarked.push(v);
     var current=v;
     while(current&&current!==document.body){
@@ -29,7 +30,7 @@
     }
   };
 
-  var cssKey = null;
+  var cssKey = null, lastSkip=null, lastSkipAt=0, lastAd=null, lastAdSrc='', lastAdAt=0;
   window.__ylApply = function () {
     var options = window.__ylOptions || {};
     var home = location.pathname === "/" || location.pathname === "/feed/explore";
@@ -67,14 +68,16 @@
     if (!v) return false;
     // Best-effort ad UI skipping: YouTube can change its player implementation.
     var skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[aria-label="Skip Ads"], button[aria-label="Skip ad"]');
-    if (skip) skip.click();
+    if (skip && (skip!==lastSkip || Date.now()-lastSkipAt>2500)){lastSkip=skip;lastSkipAt=Date.now();skip.click();}
+    if(!skip)lastSkip=null;
     var adPlayer = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
     if (adPlayer && adPlayer.querySelector('.ytp-ad-preview-container, .ytp-ad-text, .ytp-ad-player-overlay, .ytp-ad-skip-button-container')) {
       var adVideo = adPlayer.querySelector('video');
       if (adVideo && Number.isFinite(adVideo.duration) && adVideo.duration > 0 && adVideo.duration <= 120 && adVideo.currentTime < adVideo.duration - 0.2) {
-        try { adVideo.currentTime = adVideo.duration; } catch(e) {}
+        var src=adVideo.currentSrc||'';
+        if(lastAd!==adVideo||lastAdSrc!==src||Date.now()-lastAdAt>5000){lastAd=adVideo;lastAdSrc=src;lastAdAt=Date.now();try{adVideo.currentTime=adVideo.duration;}catch(e){}}
       }
-    }
+    } else {lastAd=null;lastAdSrc='';}
     if (options.autoplay) {
       var autoplay = document.querySelector('[aria-label="Autoplay is on"]');
       if (autoplay) autoplay.click();
@@ -82,8 +85,7 @@
     return true;
   };
   document.addEventListener('yt-navigate-finish', window.__ylApply);
-  document.addEventListener('play', window.__ylApply, true);
-  document.addEventListener('ratechange', window.__ylApply, true);
+  // Do not run ad skipping synchronously on play/ratechange events.
   function tick(){
     var active=window.__ylApply();
     setTimeout(tick,active?1200:4000);
