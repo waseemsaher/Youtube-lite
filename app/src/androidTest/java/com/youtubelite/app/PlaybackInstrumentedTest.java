@@ -56,6 +56,35 @@ public class PlaybackInstrumentedTest {
             waitFor(scenario,"!document.querySelector('video').paused");
             assertEquals("true",js(scenario,"window.__ylPipLayout(true);(function(){var v=document.querySelector('video'),r=v.getBoundingClientRect();return Math.abs(r.width-innerWidth)<3&&Math.abs(r.height-innerHeight)<3&&getComputedStyle(v).objectFit==='contain'&&getComputedStyle(v.parentElement).overflow==='visible'})()"));
             assertEquals("true",js(scenario,"window.__ylPipLayout(false);!document.documentElement.classList.contains('yl-pip')&&!document.querySelector('video').classList.contains('yl-pip-video')"));
+            // Test a real OS transition as well as layout, with the same media element.
+            assertTrue("Emulator PiP support",target.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE));
+            target.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean("pip",true).commit();
+            scenario.onActivity(a->{
+                try{
+                    java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("enterPipIfPossible");m.setAccessible(true);
+                    assertEquals(Boolean.TRUE,m.invoke(a));
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+            AtomicReference<Boolean> pip=new AtomicReference<>(false);
+            for(int i=0;i<20&&!pip.get();i++){SystemClock.sleep(500);scenario.onActivity(a->pip.set(a.isInPictureInPictureMode()));}
+            assertTrue("Android entered PiP",pip.get());
+            waitFor(scenario,"document.documentElement.classList.contains('yl-pip')");
+            assertEquals("true",js(scenario,"(function(){var v=document.querySelector('video'),r=v.getBoundingClientRect();return Math.abs(r.width-innerWidth)<3&&Math.abs(r.height-innerHeight)<3&&getComputedStyle(v).objectFit==='contain'})()"));
+            double p1=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
+            SystemClock.sleep(2000);
+            double p2=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
+            assertTrue("Playback advances in PiP",p2>p1);
+            target.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean("pip",false).commit();
+            target.startActivity(new android.content.Intent(target,MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+            for(int i=0;i<20&&pip.get();i++){SystemClock.sleep(500);scenario.onActivity(a->pip.set(a.isInPictureInPictureMode()));}
+            assertFalse("Android exited PiP",pip.get());
+            js(scenario,"document.querySelector('video').currentTime=0;document.querySelector('video').play();true");
+            try(android.os.ParcelFileDescriptor fd=inst.getUiAutomation().executeShellCommand("input keyevent KEYCODE_HOME")){}
+            SystemClock.sleep(1500);
+            double bg1=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
+            SystemClock.sleep(2000);
+            double bg2=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
+            assertTrue("Playback advances while backgrounded",bg2>bg1);
         }
     }
 }
