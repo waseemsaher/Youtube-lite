@@ -39,7 +39,7 @@ p.__ylSetNativeBackground(false);
 video.paused=true;listeners.pause();
 assert.equal(tasks.length,0);
 assert.ok(src.includes('onPictureInPictureRequested'));
-assert.ok(src.includes('Playback diagnostics'));
+assert.ok(!src.includes('Developer options'));
 console.log('JavaScript syntax and playback state, scoped ad metadata and hidden reload tests passed.');
 
 video.pause=()=>{video.paused=true;listeners.pause();};
@@ -48,3 +48,5 @@ p.__ylMediaCommand('pause',0);assert.equal(video.paused,true);assert.equal(tasks
 p.__ylMediaCommand('play',0);assert.equal(video.paused,false);
 video.currentTime=20;video.duration=100;p.__ylMediaCommand('relative',-10);assert.equal(video.currentTime,10);
 console.log('Native media command regression tests passed.');
+
+assert.ok(src.includes('METADATA_KEY_ALBUM_ART'));assert.ok(src.includes('enterMiniPlayer'));assert.ok(src.includes('destroyBrowse'));console.log('Artwork and mini player integration checks passed.');

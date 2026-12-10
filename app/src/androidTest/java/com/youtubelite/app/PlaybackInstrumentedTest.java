@@ -41,12 +41,15 @@ public class PlaybackInstrumentedTest {
         Context target=inst.getTargetContext();
         target.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean("tipShown",true).putBoolean("pip",false).putBoolean("background",true).commit();
         byte[] clip;
-        try(java.io.InputStream in=inst.getContext().getAssets().open("fixture.webm");java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
+        try(java.io.InputStream in=inst.getContext().getAssets().open("fixture.mp4");java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
             byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);clip=out.toByteArray();
         }
-        String html="<html><head><title>Fixture - YouTube</title></head><body><div style='width:120px;height:70px;overflow:hidden;transform:translateX(10px)'><video autoplay loop muted style='width:320px;height:180px' src='data:video/webm;base64,"+android.util.Base64.encodeToString(clip,android.util.Base64.NO_WRAP)+"'></video></div><p>Other content</p></body></html>";
+        String html="<html><head><title>Fixture - YouTube</title></head><body><div style='width:120px;height:70px;overflow:hidden;transform:translateX(10px)'><video autoplay loop muted style='width:320px;height:180px' src='data:video/mp4;base64,"+android.util.Base64.encodeToString(clip,android.util.Base64.NO_WRAP)+"'></video></div><p>Other content</p></body></html>";
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
             scenario.onActivity(a->((WebView)field(a,"web")).loadDataWithBaseURL("https://m.youtube.com/watch?v=fixture",html,"text/html","UTF-8",null));
+            // Load scripts explicitly for local fixture when the provider does not inject document-start scripts.
+            waitFor(scenario,"!!document.querySelector('video')");
+            scenario.onActivity(a->{try{java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("injectSettings");m.setAccessible(true);m.invoke(a);}catch(Exception e){throw new AssertionError(e);}});
             waitFor(scenario,"!!window.__ylMediaCommand && !!window.__ylPipLayout && !!document.querySelector('video') && document.querySelector('video').readyState>=2");
             js(scenario,"document.querySelector('video').play();true");waitFor(scenario,"!document.querySelector('video').paused");
             SystemClock.sleep(2500);
@@ -56,6 +59,22 @@ public class PlaybackInstrumentedTest {
             waitFor(scenario,"!document.querySelector('video').paused");
             assertEquals("true",js(scenario,"window.__ylPipLayout(true);(function(){var v=document.querySelector('video'),r=v.getBoundingClientRect();return Math.abs(r.width-innerWidth)<3&&Math.abs(r.height-innerHeight)<3&&getComputedStyle(v).objectFit==='contain'&&getComputedStyle(v.parentElement).overflow==='visible'})()"));
             assertEquals("true",js(scenario,"window.__ylPipLayout(false);!document.documentElement.classList.contains('yl-pip')&&!document.querySelector('video').classList.contains('yl-pip-video')"));
+            assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",MainActivity.thumbnailUrl("dQw4w9WgXcQ"));
+            assertNull(MainActivity.thumbnailUrl("../invalid"));
+            scenario.onActivity(a->{try{
+                Field f=MainActivity.class.getDeclaredField("artwork");f.setAccessible(true);f.set(a,android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888));
+                java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("updateMediaSession");m.setAccessible(true);m.invoke(a);
+                assertNotNull(((MediaSession)field(a,"mediaSession")).getController().getMetadata().getBitmap(android.media.MediaMetadata.METADATA_KEY_ART));
+                m=MainActivity.class.getDeclaredMethod("enterMiniPlayer");m.setAccessible(true);m.invoke(a);
+                assertEquals(Boolean.TRUE,field(a,"miniActive"));assertNotNull(field(a,"browseWeb"));
+            }catch(Exception e){throw new AssertionError(e);}});
+            waitFor(scenario,"document.documentElement.classList.contains('yl-pip')");
+            assertEquals("true",js(scenario,"!document.querySelector('video').paused"));
+            scenario.onActivity(a->{try{
+                java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("exitMiniPlayer",boolean.class);m.setAccessible(true);m.invoke(a,false);
+                assertEquals(Boolean.FALSE,field(a,"miniActive"));assertNull(field(a,"browseWeb"));
+            }catch(Exception e){throw new AssertionError(e);}});
+            waitFor(scenario,"!document.documentElement.classList.contains('yl-pip')");
             // Test a real OS transition as well as layout, with the same media element.
             assertTrue("Emulator PiP support",target.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE));
             target.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean("pip",true).commit();

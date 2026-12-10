@@ -9,14 +9,15 @@ public class PlaybackService extends Service {
     private static PlaybackService active;
     private PowerManager.WakeLock wakeLock;
     private MediaSession.Token token;
-    private String title="";
+    private String title="", artist="";
+    private android.graphics.Bitmap artwork;
     private boolean playing, awake;
     static Intent intent(Context c,MediaSession.Token token,String title,boolean playing,boolean awake){
         return new Intent(c,PlaybackService.class).putExtra("token",token).putExtra("title",title)
             .putExtra("playing",playing).putExtra("awake",awake);
     }
-    static void refresh(Context c,MediaSession.Token token,String title,boolean playing,boolean awake){
-        if(active!=null)active.update(token,title,playing,awake,false);
+    static void refresh(Context c,MediaSession.Token token,String title,String artist,android.graphics.Bitmap artwork,boolean playing,boolean awake){
+        if(active!=null)active.update(token,title,artist,artwork,playing,awake,false);
     }
     @Override public void onCreate(){
         super.onCreate();active=this;
@@ -34,22 +35,25 @@ public class PlaybackService extends Service {
             }
             return START_NOT_STICKY;
         }
-        update(i.getParcelableExtra("token"),i.getStringExtra("title"),i.getBooleanExtra("playing",false),i.getBooleanExtra("awake",false),true);
+        MediaSession.Token t=i.getParcelableExtra("token");
+        android.media.MediaMetadata meta=t==null?null:new MediaController(this,t).getMetadata();
+        update(t,i.getStringExtra("title"),meta==null?"YouTube Lite":meta.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST),
+            meta==null?null:meta.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART),i.getBooleanExtra("playing",false),i.getBooleanExtra("awake",false),true);
         return START_NOT_STICKY;
     }
     private PendingIntent action(String cmd,int code){
         return PendingIntent.getService(this,code,new Intent(this,PlaybackService.class).putExtra("command",cmd),
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
-    private void update(MediaSession.Token next,String name,boolean nowPlaying,boolean keepAwake,boolean first){
-        if(!first&&java.util.Objects.equals(token,next)&&java.util.Objects.equals(title,name)&&playing==nowPlaying&&awake==keepAwake)return;
-        token=next;title=name;playing=nowPlaying;awake=keepAwake;
+    private void update(MediaSession.Token next,String name,String nextArtist,android.graphics.Bitmap nextArt,boolean nowPlaying,boolean keepAwake,boolean first){
+        if(!first&&java.util.Objects.equals(token,next)&&java.util.Objects.equals(title,name)&&java.util.Objects.equals(artist,nextArtist)&&artwork==nextArt&&playing==nowPlaying&&awake==keepAwake)return;
+        token=next;title=name;artist=nextArtist;artwork=nextArt;playing=nowPlaying;awake=keepAwake;
         Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pending=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         Notification.MediaStyle style=new Notification.MediaStyle().setShowActionsInCompactView(0,1,2);
         if(token!=null)style.setMediaSession(token);
         Notification notification=new Notification.Builder(this,CHANNEL).setContentTitle(title==null?"YouTube Lite":title)
-            .setContentText("YouTube Lite").setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentText(artist==null?"YouTube Lite":artist).setSmallIcon(com.youtubelite.app.R.drawable.ic_launcher).setLargeIcon(artwork)
             .setContentIntent(pending).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(playing).setStyle(style)
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_rew,"Back 10 seconds",action("rewind",1)).build())
