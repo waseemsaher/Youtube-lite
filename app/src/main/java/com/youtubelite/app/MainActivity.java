@@ -61,6 +61,11 @@ public class MainActivity extends Activity {
     private boolean playing;
     private boolean hasVideo;
     private boolean activityVisible = true;
+    private boolean backgroundArmed;
+    private boolean leaving;
+    private long lastPlayingAt;
+    private String pipStatus = "Not attempted";
+    private String mediaStatus = "No video";
     private String playbackScript = "";
     private String adScript = "";
     private boolean useEarlyScript;
@@ -107,6 +112,7 @@ public class MainActivity extends Activity {
         playbackScript = readAsset("playback.js");
         adScript = readAsset("ads.js");
         web.setBackgroundColor(Color.BLACK);
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         browserContainer.addView(web, new FrameLayout.LayoutParams(-1, -1));
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -124,9 +130,12 @@ public class MainActivity extends Activity {
             WebViewCompat.addWebMessageListener(web, "YLMedia", origins, (view, message, sourceOrigin, isMainFrame, reply) -> {
                 if (!isMainFrame || !isYouTube(sourceOrigin.toString())) return;
                 String state = message.getData();
+                mediaStatus = state;
                 if ("playing".equals(state)) updatePlaybackState(true, true);
                 else if ("paused".equals(state)) updatePlaybackState(false, true);
                 else if ("empty".equals(state)) updatePlaybackState(false, false);
+                else if ("recovery-failed".equals(state)) { backgroundArmed = false; stopPlaybackService(); }
+                else if ("user-paused".equals(state)) { backgroundArmed = false; updatePlaybackState(false, true); }
             });
         }
         useEarlyScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
@@ -145,6 +154,8 @@ public class MainActivity extends Activity {
         });
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                backgroundArmed = false;
+                leaving = false;
                 updatePlaybackState(false, false);
                 if (isShortsUrl(url) && prefs.getBoolean("shorts", true)) { view.stopLoading(); view.loadUrl(HOME); }
             }
@@ -229,7 +240,7 @@ public class MainActivity extends Activity {
             "Resume last video", "Home", "Enter Picture-in-Picture",
             "Picture-in-Picture: " + (prefs.getBoolean("pip", true) ? "On" : "Off"),
             "Background audio: " + (prefs.getBoolean("background", true) ? "On" : "Off"),
-            "Download direct file URL (not YouTube streams)"};
+            "Download direct file URL (not YouTube streams)", "Playback diagnostics", "Android Picture-in-Picture settings"};
         new AlertDialog.Builder(this).setTitle("YouTube Lite settings").setItems(actions, (d, choice) -> {
             switch (choice) {
                 case 0: web.reload(); break;
@@ -245,10 +256,12 @@ public class MainActivity extends Activity {
                 case 6: prefs.edit().putBoolean("pip", !prefs.getBoolean("pip", true)).apply(); updatePipParams(); break;
                 case 7:
                     prefs.edit().putBoolean("background", !prefs.getBoolean("background", true)).apply();
-                    if (!prefs.getBoolean("background", true)) stopPlaybackService();
+                    if (!prefs.getBoolean("background", true)) { backgroundArmed = false; stopPlaybackService(); }
                     injectSettings(); updatePlaybackState(playing, hasVideo);
                     break;
                 case 8: showDirectDownloadDialog(); break;
+                case 9: showDiagnostics(); break;
+                case 10: openPipSettings(); break;
             }
         }).show();
     }
@@ -272,13 +285,17 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return ""; }
     }
 
+    private boolean keepRendererActive() {
+        return prefs != null && prefs.getBoolean("background", true) && backgroundArmed;
+    }
+
     private final class PlaybackWebView extends WebView {
         PlaybackWebView(android.content.Context context) { super(context); }
         @Override protected void onWindowVisibilityChanged(int visibility) {
-            if (visibility != View.VISIBLE && prefs != null &&
-                prefs.getBoolean("background", true) && playing) {
-                super.onWindowVisibilityChanged(View.VISIBLE);
-            } else super.onWindowVisibilityChanged(visibility);
+            super.onWindowVisibilityChanged(keepRendererActive() ? View.VISIBLE : visibility);
+        }
+        @Override protected void onVisibilityChanged(View changedView, int visibility) {
+            super.onVisibilityChanged(changedView, keepRendererActive() ? View.VISIBLE : visibility);
         }
     }
 
@@ -291,19 +308,26 @@ public class MainActivity extends Activity {
         });
     }
 
+    private boolean recentlyPlaying() {
+        return playing || (hasVideo && lastPlayingAt > 0 &&
+            android.os.SystemClock.elapsedRealtime() - lastPlayingAt < 2500);
+    }
+
     private void updatePlaybackState(boolean nowPlaying, boolean videoPresent) {
         if (isFinishing() || isDestroyed()) return;
         boolean changed = playing != nowPlaying || hasVideo != videoPresent;
         playing = nowPlaying;
         hasVideo = videoPresent;
+        if (nowPlaying) lastPlayingAt = android.os.SystemClock.elapsedRealtime();
+        if (nowPlaying && prefs.getBoolean("background", true)) backgroundArmed = true;
+        if (!videoPresent || (!nowPlaying && activityVisible && !leaving && !inPip)) { backgroundArmed = false; if (!nowPlaying) lastPlayingAt = 0; }
         if (changed) updatePipParams();
-        if (playing && prefs.getBoolean("background", true)) {
+        if (keepRendererActive()) {
             if (!serviceRunning && activityVisible) {
                 try {
-                    android.content.Intent intent = new android.content.Intent(this, PlaybackService.class);
-                    startForegroundService(intent);
+                    startForegroundService(new android.content.Intent(this, PlaybackService.class));
                     serviceRunning = true;
-                } catch (RuntimeException e) { android.util.Log.w("YouTubeLite", "Background service unavailable", e); }
+                } catch (RuntimeException e) { mediaStatus = "Service error: " + e.getClass().getSimpleName(); }
             }
         } else if (serviceRunning) stopPlaybackService();
     }
@@ -317,6 +341,14 @@ public class MainActivity extends Activity {
         return getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
     }
 
+    private boolean pipAllowed() {
+        try {
+            android.app.AppOpsManager ops = getSystemService(android.app.AppOpsManager.class);
+            int mode = ops.checkOpNoThrow("android:picture_in_picture", android.os.Process.myUid(), getPackageName());
+            return mode == android.app.AppOpsManager.MODE_ALLOWED || mode == android.app.AppOpsManager.MODE_DEFAULT;
+        } catch (RuntimeException e) { return true; }
+    }
+
     private PictureInPictureParams pipParams(boolean automatic) {
         PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder().setAspectRatio(new Rational(16,9));
         Rect rect = new Rect();
@@ -328,50 +360,104 @@ public class MainActivity extends Activity {
 
     private void updatePipParams() {
         if (!pipSupported() || isFinishing() || isDestroyed()) return;
-        try { setPictureInPictureParams(pipParams(playing && prefs.getBoolean("pip", true))); }
-        catch (RuntimeException e) { android.util.Log.w("YouTubeLite","PiP parameters rejected",e); }
+        try { setPictureInPictureParams(pipParams(!inPip && recentlyPlaying() && prefs.getBoolean("pip", true) && pipAllowed())); }
+        catch (RuntimeException e) { pipStatus = "Params: " + e.getClass().getSimpleName(); }
+    }
+
+    private void setNativeBackground(boolean enabled) {
+        if (web != null) web.evaluateJavascript(
+            "if(window.__ylSetNativeBackground)window.__ylSetNativeBackground(" + enabled + ")", null);
+    }
+
+    private void prepareDeparture() {
+        leaving = true;
+        if (recentlyPlaying() && prefs.getBoolean("background", true)) {
+            backgroundArmed = true;
+            setNativeBackground(true);
+        }
     }
 
     private boolean enterPipIfPossible() {
         if (!pipSupported()) {
-            Toast.makeText(this, "Picture-in-Picture is unavailable on this device", Toast.LENGTH_LONG).show();
+            pipStatus = "Device lacks PiP feature";
+            Toast.makeText(this, pipStatus, Toast.LENGTH_LONG).show();
             return false;
         }
-        if (!prefs.getBoolean("pip", true)) {
-            Toast.makeText(this, "Enable Picture-in-Picture in Lite settings first", Toast.LENGTH_SHORT).show();
+        if (!pipAllowed()) {
+            pipStatus = "Blocked in Android settings";
+            Toast.makeText(this, "Allow Picture-in-Picture in Android settings", Toast.LENGTH_LONG).show();
             return false;
         }
-        if (!hasVideo && fullscreen == null && (web == null || !String.valueOf(web.getUrl()).contains("/watch"))) {
-            Toast.makeText(this, "Open a video first", Toast.LENGTH_SHORT).show();
-            return false;
-        }
+        if (!prefs.getBoolean("pip", true) || (!hasVideo && fullscreen == null &&
+            (web == null || !String.valueOf(web.getUrl()).contains("/watch")))) return false;
+        if (isInPictureInPictureMode()) return true;
+        prepareDeparture();
         try {
-            // Do not dismiss WebView's native fullscreen surface before entering PiP.
             boolean entered = enterPictureInPictureMode(pipParams(false));
-            if (!entered) Toast.makeText(this, "Allow Picture-in-Picture in Android app settings", Toast.LENGTH_LONG).show();
+            pipStatus = entered ? "Entry accepted" : "Android rejected entry";
+            if (!entered) { leaving = false; setNativeBackground(false); }
             return entered;
         } catch (RuntimeException e) {
-            android.util.Log.w("YouTubeLite","PiP entry failed",e);
-            Toast.makeText(this, "PiP unavailable: check Android app settings", Toast.LENGTH_LONG).show();
+            pipStatus = "Entry: " + e.getClass().getSimpleName();
+            leaving = false; setNativeBackground(false);
             return false;
         }
+    }
+
+    @Override public boolean onPictureInPictureRequested() {
+        return recentlyPlaying() && enterPipIfPossible();
     }
 
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (Build.VERSION.SDK_INT < 31 && playing && prefs.getBoolean("pip", true)) enterPipIfPossible();
+        prepareDeparture();
+        if (recentlyPlaying() && prefs.getBoolean("pip", true)) enterPipIfPossible();
     }
 
-    @Override protected void onStart() {
-        super.onStart();
+    @Override protected void onPause() {
+        if (recentlyPlaying()) prepareDeparture();
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
         activityVisible = true;
+        leaving = false;
+        setNativeBackground(false);
         if (web != null) { web.onResume(); pollPlaying(); }
+        updatePipParams();
     }
 
     @Override protected void onStop() {
         activityVisible = false;
-        if (web != null && !inPip && !prefs.getBoolean("background", true)) web.onPause();
+        if (web != null && !inPip && !keepRendererActive()) web.onPause();
         super.onStop();
+    }
+
+    private void openPipSettings() {
+        try {
+            startActivity(new android.content.Intent("android.settings.PICTURE_IN_PICTURE_SETTINGS",
+                Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException e) {
+            startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName())));
+        }
+    }
+
+    private void showDiagnostics() {
+        android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
+        String report = "Android API: " + Build.VERSION.SDK_INT +
+            "\nWebView: " + (provider == null ? "unknown" : provider.versionName) +
+            "\nPiP supported: " + pipSupported() + "\nPiP allowed: " + pipAllowed() +
+            "\nPiP result: " + pipStatus + "\nMedia: " + mediaStatus +
+            "\nPlaying: " + playing + "\nBackground armed: " + backgroundArmed +
+            "\nForeground service requested: " + serviceRunning;
+        new AlertDialog.Builder(this).setTitle("Playback diagnostics").setMessage(report)
+            .setPositiveButton("Copy", (d,w) -> {
+                android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("YouTube Lite diagnostics", report));
+            }).setNeutralButton("PiP settings", (d,w) -> openPipSettings())
+            .setNegativeButton("Close", null).show();
     }
 
     private void showDirectDownloadDialog() {
@@ -401,6 +487,9 @@ public class MainActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean active, android.content.res.Configuration configuration) {
         super.onPictureInPictureModeChanged(active, configuration);
         inPip = active;
+        pipStatus = active ? "Entered PiP" : "Exited PiP";
+        if (active) { leaving = true; setNativeBackground(true); }
+        else { leaving = false; setNativeBackground(false); }
         if (web != null) web.evaluateJavascript("(function(){document.documentElement.classList.toggle('yl-pip'," + (active && fullscreen == null) + ")})()", null);
         if (!active) updatePipParams();
     }
@@ -506,6 +595,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        backgroundArmed = false;
         handler.removeCallbacks(syncPosition);
         stopPlaybackService();
         if (web != null) {

@@ -23,4 +23,21 @@ const src=fs.readFileSync('app/src/main/java/com/youtubelite/app/MainActivity.ja
 assert.ok(!src.includes('reloadButton'));
 assert.ok(src.includes('case 0: web.reload()'));
 assert.ok(src.includes('setAutoEnterEnabled'));
+// A pause during background transition should try to resume, but never a normal user pause.
+const tasks=[];
+let resumeCount=0;
+video.play=()=>{resumeCount++;video.paused=false;listeners.play();return Promise.resolve();};
+p.setTimeout=fn=>{tasks.push(fn);};
+p.__ylBackground=true;
+video.paused=false;listeners.play();
+p.__ylSetNativeBackground(true);
+video.paused=true;listeners.pause();
+assert.equal(tasks.length,1);
+tasks.shift()();
+assert.equal(resumeCount,1);
+p.__ylSetNativeBackground(false);
+video.paused=true;listeners.pause();
+assert.equal(tasks.length,0);
+assert.ok(src.includes('onPictureInPictureRequested'));
+assert.ok(src.includes('Playback diagnostics'));
 console.log('JavaScript syntax and playback state, scoped ad metadata and hidden reload tests passed.');
