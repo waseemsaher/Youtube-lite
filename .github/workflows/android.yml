@@ -23,13 +23,28 @@ jobs:
           gradle-version: '8.10.2'
       - name: Test JavaScript logic
         run: node tests/playback.test.js
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Build debug and optimized release APKs
+        run: gradle --no-daemon :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: YouTubeLite-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeLite-performance-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+      - uses: actions/checkout@v4
+        with:
+          ref: cc32be3143e03ad82837353b4719d6ce96e6b18d
+          path: baseline
+      - name: Compare focus overhead on synthetic DOM
+        run: node tests/focus-benchmark.js baseline/app/src/main/assets/focus.js app/src/main/assets/focus.js | tee focus-benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: focus-benchmark
+          path: focus-benchmark.json
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -44,6 +59,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - uses: actions/checkout@v4
+        with:
+          ref: cc32be3143e03ad82837353b4719d6ce96e6b18d
+          path: baseline
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -54,6 +73,11 @@ jobs:
           if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           mkdir -p app/src/androidTest/assets
           ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=160x90:rate=15 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 30 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -b:v 48k -c:a aac -b:a 24k -movflags +faststart app/src/androidTest/assets/fixture.mp4
+      - name: Copy identical fixture and benchmark to baseline
+        run: |
+          mkdir -p baseline/app/src/androidTest/assets
+          cp app/src/androidTest/assets/fixture.mp4 baseline/app/src/androidTest/assets/
+          cp app/src/androidTest/java/com/youtubelite/app/{OfflineFixture,PerfInstrumentedTest}.java baseline/app/src/androidTest/java/com/youtubelite/app/
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 32
@@ -62,9 +86,12 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none
           disable-animations: true
-          script: gradle --no-daemon :app:connectedDebugAndroidTest
+          script: bash tests/benchmark-android.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: emulator-test-results
-          path: app/build/outputs/androidTest-results/
+          path: |
+            app/build/outputs/androidTest-results/
+            baseline/app/build/outputs/androidTest-results/
+            android-benchmark.log

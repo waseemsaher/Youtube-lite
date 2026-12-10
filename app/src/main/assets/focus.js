@@ -29,8 +29,13 @@
     }
   };
 
+  var cssKey = null;
   window.__ylApply = function () {
     var options = window.__ylOptions || {};
+    var home = location.pathname === "/" || location.pathname === "/feed/explore";
+    var key = [!!options.shorts,!!options.home,!!options.recommendations,!!options.comments,home].join(",");
+    if (key !== cssKey) {
+    cssKey = key;
     var rules = [];
     rules.push('ytm-app-banner', 'ytm-open-app-button', 'ytm-companion-ad-renderer', 'ytm-promoted-sparkles-web-renderer', 'ytm-display-ad-renderer', 'ytm-ad-slot-renderer', 'ytm-statement-banner-renderer', 'ytm-mealbar-promo-renderer', '.ytm-app-promo', '[class*="open-app-banner"]', '[class*="app-promo"]', 'a[href*="intent://"]');
     if (options.shorts) rules.push(
@@ -39,7 +44,7 @@
       'a[href^="/shorts/"]', 'a[href*="youtube.com/shorts/"]',
       'ytm-rich-item-renderer:has(a[href^="/shorts/"])'
     );
-    if (options.home && (location.pathname === '/' || location.pathname === '/feed/explore')) rules.push(
+    if (options.home && home) rules.push(
       'ytm-rich-grid-renderer', 'ytm-rich-section-renderer', 'ytm-browse[page-subtype="home"] ytm-item-section-renderer'
     );
     if (options.recommendations) rules.push(
@@ -52,12 +57,14 @@
     );
     var css = rules.map(function(x){return x+'{display:none!important}';}).join('\n');
     if(style.textContent!==css)style.textContent=css;
+    }
     var v = document.querySelector('video');
     if (v && window.__ylSpeed && Math.abs(v.playbackRate - window.__ylSpeed) > .01) v.playbackRate = window.__ylSpeed;
     if (options.shorts && location.pathname.indexOf('/shorts/') === 0 && lastPath !== location.pathname) {
       lastPath = location.pathname;
       location.replace('/');
     }
+    if (!v) return false;
     // Best-effort ad UI skipping: YouTube can change its player implementation.
     var skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[aria-label="Skip Ads"], button[aria-label="Skip ad"]');
     if (skip) skip.click();
@@ -72,8 +79,14 @@
       var autoplay = document.querySelector('[aria-label="Autoplay is on"]');
       if (autoplay) autoplay.click();
     }
+    return true;
   };
   document.addEventListener('yt-navigate-finish', window.__ylApply);
-  setInterval(window.__ylApply, 1200);
-  window.__ylApply();
+  document.addEventListener('play', window.__ylApply, true);
+  document.addEventListener('ratechange', window.__ylApply, true);
+  function tick(){
+    var active=window.__ylApply();
+    setTimeout(tick,active?1200:4000);
+  }
+  tick();
 })();

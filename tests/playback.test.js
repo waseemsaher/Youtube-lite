@@ -50,3 +50,5 @@ video.currentTime=20;video.duration=100;p.__ylMediaCommand('relative',-10);asser
 console.log('Native media command regression tests passed.');
 
 assert.ok(src.includes('METADATA_KEY_ALBUM_ART'));assert.ok(src.includes('enterMiniPlayer'));assert.ok(src.includes('destroyBrowse'));console.log('Artwork and mini player integration checks passed.');
+
+assert.ok(src.includes('detailsPending'));assert.ok(src.includes('artworkCache'));assert.ok(src.includes('savePosition(false)'));console.log('Performance integration checks passed.');

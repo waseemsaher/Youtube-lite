@@ -29,7 +29,7 @@ public class PlaybackInstrumentedTest {
     }
     private void waitFor(ActivityScenario<MainActivity> scenario,String expr)throws Exception{
         for(int i=0;i<40;i++){if("true".equals(js(scenario,expr)))return;SystemClock.sleep(500);}
-        fail("Timed out: "+expr);
+        fail("Timed out: "+expr+"; "+js(scenario,"JSON.stringify({url:location.href,media:!!window.__ylMediaCommand,pip:!!window.__ylPipLayout,ready:document.querySelector(\'video\')?.readyState,error:document.querySelector(\'video\')?.error?.code})"));
     }
     @Test public void aspectRatioBounds(){
         assertEquals(new android.util.Rational(16,9),MainActivity.safeAspectRatio(1920,1080));
@@ -40,16 +40,9 @@ public class PlaybackInstrumentedTest {
         Instrumentation inst=InstrumentationRegistry.getInstrumentation();
         Context target=inst.getTargetContext();
         target.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean("tipShown",true).putBoolean("pip",false).putBoolean("background",true).commit();
-        byte[] clip;
-        try(java.io.InputStream in=inst.getContext().getAssets().open("fixture.mp4");java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
-            byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);clip=out.toByteArray();
-        }
-        String html="<html><head><title>Fixture - YouTube</title></head><body><div style='width:120px;height:70px;overflow:hidden;transform:translateX(10px)'><video autoplay loop muted style='width:320px;height:180px' src='data:video/mp4;base64,"+android.util.Base64.encodeToString(clip,android.util.Base64.NO_WRAP)+"'></video></div><p>Other content</p></body></html>";
+        byte[] clip=OfflineFixture.read(inst.getContext());
         try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
-            scenario.onActivity(a->((WebView)field(a,"web")).loadDataWithBaseURL("https://m.youtube.com/watch?v=fixture",html,"text/html","UTF-8",null));
-            // Load scripts explicitly for local fixture when the provider does not inject document-start scripts.
-            waitFor(scenario,"!!document.querySelector('video')");
-            scenario.onActivity(a->{try{java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("injectSettings");m.setAccessible(true);m.invoke(a);}catch(Exception e){throw new AssertionError(e);}});
+            scenario.onActivity(a->OfflineFixture.attach(a,clip));
             waitFor(scenario,"!!window.__ylMediaCommand && !!window.__ylPipLayout && !!document.querySelector('video') && document.querySelector('video').readyState>=2");
             js(scenario,"document.querySelector('video').play();true");waitFor(scenario,"!document.querySelector('video').paused");
             SystemClock.sleep(2500);

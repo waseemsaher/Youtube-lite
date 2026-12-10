@@ -65,7 +65,16 @@ public class MainActivity extends Activity {
     private String pipStatus = "Not attempted";
     private String mediaStatus = "No video";
     private String playbackScript = "";
-    private String adScript = "";
+    private String adScript = "", focusScript = "";
+    private boolean detailsPending;
+    private int pageGeneration;
+    private long lastSavedAt, lastPublishedAt;
+    private long lastPublishedPosition;
+    private float lastPublishedRate = -1;
+    private int lastPublishedState = -1;
+    private final android.util.LruCache<String, android.graphics.Bitmap> artworkCache = new android.util.LruCache<String, android.graphics.Bitmap>(768 * 1024) {
+        @Override protected int sizeOf(String key, android.graphics.Bitmap bitmap) { return bitmap.getByteCount(); }
+    };
     private boolean useEarlyScript;
     private android.media.session.MediaSession mediaSession;
     private int videoWidth = 16, videoHeight = 9;
@@ -91,19 +100,8 @@ public class MainActivity extends Activity {
 
     private final Runnable syncPosition = new Runnable() {
         @Override public void run() {
-            if (web != null && isYouTube(web.getUrl())) {
-                pollPlaying();
-                pollMediaDetails();
-                web.evaluateJavascript("(function(){var v=document.querySelector('video');return v&&Number.isFinite(v.currentTime)?String(v.currentTime):''})()", value -> {
-                    if (value != null && !value.equals("null") && !value.equals("\"\"")) {
-                        try {
-                            float seconds = Float.parseFloat(value.replace("\"", ""));
-                            if (seconds >= 0) prefs.edit().putFloat("position", seconds).apply();
-                        } catch (NumberFormatException ignored) { }
-                    }
-                });
-            }
-            handler.postDelayed(this, 2000);
+            if (web != null && isYouTube(web.getUrl())) pollMediaDetails();
+            handler.postDelayed(this, hasVideo || backgroundArmed || inPip ? 2000 : 5000);
         }
     };
 
@@ -128,6 +126,7 @@ public class MainActivity extends Activity {
         web = new PlaybackWebView(this);
         playbackScript = readAsset("playback.js");
         adScript = readAsset("ads.js");
+        focusScript = readAsset("focus.js");
         web.setBackgroundColor(Color.BLACK);
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         browserContainer.addView(web, new FrameLayout.LayoutParams(-1, -1));
@@ -138,7 +137,6 @@ public class MainActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setSupportMultipleWindows(false);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         CookieManager.getInstance().setAcceptCookie(true);
@@ -148,8 +146,8 @@ public class MainActivity extends Activity {
                 if (!isMainFrame || !isYouTube(sourceOrigin.toString())) return;
                 String state = message.getData();
                 mediaStatus = state;
-                if ("playing".equals(state)) updatePlaybackState(true, true);
-                else if ("paused".equals(state)) updatePlaybackState(false, true);
+                if ("playing".equals(state)) { updatePlaybackState(true, true); pollMediaDetails(); }
+                else if ("paused".equals(state)) { updatePlaybackState(false, true); pollMediaDetails(); }
                 else if ("empty".equals(state)) updatePlaybackState(false, false);
                 else if ("recovery-failed".equals(state)) { backgroundArmed = false; stopPlaybackService(); }
                 else if ("user-paused".equals(state)) { backgroundArmed = false; updatePlaybackState(false, true); }
@@ -172,6 +170,7 @@ public class MainActivity extends Activity {
         });
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                pageGeneration++; detailsPending = false;
                 backgroundArmed = false;
                 leaving = false;
                 videoRect = null; videoWidth = 16; videoHeight = 9; durationMs = -1; positionMs = 0; videoTitle = "YouTube Lite"; videoArtist = "YouTube Lite"; artworkKey = ""; artwork = null;
@@ -318,14 +317,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void pollPlaying() {
-        if (web == null) return;
-        web.evaluateJavascript("(function(){var v=document.querySelector('video');return v?(v.paused||v.ended?'paused':'playing'):'empty'})()", result -> {
-            if (org.json.JSONObject.quote("playing").equals(result)) updatePlaybackState(true, true);
-            else if (org.json.JSONObject.quote("paused").equals(result)) updatePlaybackState(false, true);
-            else if (org.json.JSONObject.quote("empty").equals(result)) updatePlaybackState(false, false);
-        });
-    }
+    private void pollPlaying() { pollMediaDetails(); }
 
     private boolean recentlyPlaying() {
         return playing || (hasVideo && lastPlayingAt > 0 &&
@@ -341,7 +333,7 @@ public class MainActivity extends Activity {
         if (nowPlaying && prefs.getBoolean("background", true)) backgroundArmed = true;
         if (!videoPresent || (!nowPlaying && activityVisible && !leaving && !inPip)) { backgroundArmed = false; if (!nowPlaying) lastPlayingAt = 0; }
         if (changed) updatePipParams();
-        if (miniPlay != null) miniPlay.setText(playing ? "Ⅱ" : "▶");
+        if (changed && miniPlay != null) miniPlay.setText(playing ? "Ⅱ" : "▶");
         updateMediaSession();
         if (keepRendererActive()) {
             if (!serviceRunning && activityVisible) {
@@ -395,8 +387,13 @@ public class MainActivity extends Activity {
     }
 
     private void pollMediaDetails() {
-        if (web == null) return;
-        web.evaluateJavascript("(function(){var v=document.querySelector('video');if(!v)return null;var r=v.getBoundingClientRect();return {w:v.videoWidth,h:v.videoHeight,x:r.left,y:r.top,rw:r.width,rh:r.height,vw:window.innerWidth,vh:window.innerHeight,d:Number.isFinite(v.duration)?v.duration:-1,p:v.currentTime,rate:v.playbackRate,title:(document.title||'YouTube Lite').replace(/ - YouTube$/,''),id:new URL(location.href).searchParams.get('v')||'',artist:(navigator.mediaSession&&navigator.mediaSession.metadata&&navigator.mediaSession.metadata.artist)||((window.ytInitialPlayerResponse||{}).videoDetails||{}).author||''}})()", result -> {
+        if (web == null || detailsPending || !isYouTube(web.getUrl())) return;
+        detailsPending = true;
+        final int generation = pageGeneration;
+        web.evaluateJavascript("(function(){var v=document.querySelector('video');if(!v)return null;var r=v.getBoundingClientRect();return {active:!v.paused&&!v.ended,w:v.videoWidth,h:v.videoHeight,x:r.left,y:r.top,rw:r.width,rh:r.height,vw:window.innerWidth,vh:window.innerHeight,d:Number.isFinite(v.duration)?v.duration:-1,p:v.currentTime,rate:v.playbackRate,title:(document.title||'YouTube Lite').replace(/ - YouTube$/,''),id:new URL(location.href).searchParams.get('v')||'',artist:(navigator.mediaSession&&navigator.mediaSession.metadata&&navigator.mediaSession.metadata.artist)||((window.ytInitialPlayerResponse||{}).videoDetails||{}).author||''}})()", result -> {
+            if (generation != pageGeneration || isDestroyed()) return;
+            detailsPending = false;
+            if ("null".equals(result) || result == null) { updatePlaybackState(false, false); return; }
             try {
                 org.json.JSONObject data = new org.json.JSONObject(result);
                 int w=data.optInt("w"),h=data.optInt("h");
@@ -408,6 +405,7 @@ public class MainActivity extends Activity {
                 videoTitle=data.optString("title","YouTube Lite");
                 videoArtist=data.optString("artist",""); if(videoArtist.isEmpty())videoArtist="YouTube Lite";
                 requestArtwork(data.optString("id",""));
+                Rect oldRect = videoRect == null ? null : new Rect(videoRect);
                 if(!inPip&&fullscreen==null&&web.getWidth()>0&&data.optDouble("vw",0)>0){
                     double scale=(double)web.getWidth()/data.optDouble("vw");
                     int[] loc=new int[2];web.getLocationOnScreen(loc);
@@ -417,17 +415,17 @@ public class MainActivity extends Activity {
                     Rect visible=new Rect();
                     if(web.getGlobalVisibleRect(visible)&&r.intersect(visible)&&!r.isEmpty()) videoRect=r; else videoRect=null;
                 }
-                if(ratioChanged||(!inPip&&playing))updatePipParams();
-                updateMediaSession();
-                if(serviceRunning)PlaybackService.refresh(this,mediaSession.getSessionToken(),videoTitle,videoArtist,artwork,playing,keepRendererActive());
+                updatePlaybackState(data.optBoolean("active"),true);
+                if(ratioChanged||(!inPip&&!java.util.Objects.equals(oldRect,videoRect)))updatePipParams();
+                savePosition(false);
             } catch(Exception ignored){}
         });
     }
 
     private void updateMediaSession() {
         if(mediaSession==null)return;
-        mediaSession.setActive(hasVideo);
-        if(!hasVideo){mediaSession.setMetadata(null);publishedTitle="";publishedDuration=Long.MIN_VALUE;publishedArtwork=null;return;}
+        if(mediaSession.isActive()!=hasVideo)mediaSession.setActive(hasVideo);
+        if(!hasVideo){if(lastPublishedState!=-1)mediaSession.setMetadata(null);publishedTitle="";publishedDuration=Long.MIN_VALUE;publishedArtwork=null;lastPublishedState=-1;return;}
         if (!videoTitle.equals(publishedTitle) || !videoArtist.equals(publishedArtist) || durationMs != publishedDuration || artwork != publishedArtwork) {
             android.media.MediaMetadata.Builder meta=new android.media.MediaMetadata.Builder()
                 .putString(android.media.MediaMetadata.METADATA_KEY_TITLE,videoTitle)
@@ -442,9 +440,15 @@ public class MainActivity extends Activity {
             android.media.session.PlaybackState.ACTION_PLAY_PAUSE|android.media.session.PlaybackState.ACTION_STOP|
             android.media.session.PlaybackState.ACTION_SEEK_TO|android.media.session.PlaybackState.ACTION_FAST_FORWARD|
             android.media.session.PlaybackState.ACTION_REWIND;
-        mediaSession.setPlaybackState(new android.media.session.PlaybackState.Builder().setActions(actions)
-            .setState(playing?android.media.session.PlaybackState.STATE_PLAYING:android.media.session.PlaybackState.STATE_PAUSED,
-                positionMs,playing?actualRate:0f).build());
+        int state=playing?android.media.session.PlaybackState.STATE_PLAYING:android.media.session.PlaybackState.STATE_PAUSED;
+        float rate=playing?actualRate:0f;
+        long now=android.os.SystemClock.elapsedRealtime();
+        long predicted=lastPublishedPosition+(long)((now-lastPublishedAt)*lastPublishedRate);
+        if(state!=lastPublishedState||rate!=lastPublishedRate||Math.abs(positionMs-predicted)>1500||now-lastPublishedAt>=15000){
+            mediaSession.setPlaybackState(new android.media.session.PlaybackState.Builder().setActions(actions)
+                .setState(state,positionMs,rate,now).build());
+            lastPublishedState=state;lastPublishedRate=rate;lastPublishedPosition=positionMs;lastPublishedAt=now;
+        }
     }
 
     static String thumbnailUrl(String id) {
@@ -454,8 +458,8 @@ public class MainActivity extends Activity {
         String url=thumbnailUrl(id);
         String key=url==null?"":url;
         if(key.equals(artworkKey))return;
-        artworkKey=key; artwork=null;
-        if(url==null||artworkWorker.isShutdown())return;
+        artworkKey=key; artwork=artworkCache.get(key);
+        if(artwork!=null||url==null||artworkWorker.isShutdown())return;
         artworkWorker.execute(()->{
             android.graphics.Bitmap image=null;
             java.net.HttpURLConnection conn=null;
@@ -477,8 +481,17 @@ public class MainActivity extends Activity {
                 }
             }catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
             final android.graphics.Bitmap result=image;
-            handler.post(()->{if(!isDestroyed()&&key.equals(artworkKey)){artwork=result;updateMediaSession();if(serviceRunning)PlaybackService.refresh(this,mediaSession.getSessionToken(),videoTitle,videoArtist,artwork,playing,keepRendererActive());}});
+            handler.post(()->{if(!isDestroyed()&&result!=null)artworkCache.put(key,result);if(!isDestroyed()&&key.equals(artworkKey)){artwork=result;updateMediaSession();if(serviceRunning)PlaybackService.refresh(this,mediaSession.getSessionToken(),videoTitle,videoArtist,artwork,playing,keepRendererActive());}});
         });
+    }
+
+    private void savePosition(boolean force) {
+        if(web==null||!hasVideo||!isWatchUrl(web.getUrl()))return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(!force&&now-lastSavedAt<10000)return;
+        String url=web.getUrl();
+        prefs.edit().putString("lastUrl",url).putFloat("position",positionMs/1000f).apply();
+        lastSavedAt=now;
     }
 
     private boolean handleMiniGesture(MotionEvent event) {
@@ -538,7 +551,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView view,String url){
                 if(!isYouTube(url)||select(url))return;
-                view.evaluateJavascript("window.__ylOptions={shorts:"+prefs.getBoolean("shorts",true)+",home:"+prefs.getBoolean("home",true)+",recommendations:"+prefs.getBoolean("recommendations",true)+",comments:"+prefs.getBoolean("comments",true)+",autoplay:true};"+readAsset("focus.js")+";"+adScript,null);
+                view.evaluateJavascript("window.__ylOptions={shorts:"+prefs.getBoolean("shorts",true)+",home:"+prefs.getBoolean("home",true)+",recommendations:"+prefs.getBoolean("recommendations",true)+",comments:"+prefs.getBoolean("comments",true)+",autoplay:true};"+focusScript+";"+adScript,null);
             }
         });
         browserContainer.addView(browseWeb,0,new FrameLayout.LayoutParams(-1,-1));
@@ -561,11 +574,11 @@ public class MainActivity extends Activity {
         if(!miniActive||web==null)return;
         int width=Math.min(dp(170),Math.max(dp(110),browserContainer.getWidth()/2));
         if(inPip){
-            browseWeb.setVisibility(View.GONE);miniControls.setVisibility(View.GONE);
+            browseWeb.onPause();browseWeb.setVisibility(View.GONE);miniControls.setVisibility(View.GONE);
             web.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));web.bringToFront();
         }else{
             FrameLayout.LayoutParams browseParams=new FrameLayout.LayoutParams(-1,-1);browseParams.bottomMargin=dp(96);
-            browseWeb.setLayoutParams(browseParams);browseWeb.setVisibility(View.VISIBLE);
+            browseWeb.setLayoutParams(browseParams);browseWeb.setVisibility(View.VISIBLE);browseWeb.onResume();
             web.setLayoutParams(new FrameLayout.LayoutParams(width,dp(96),Gravity.BOTTOM|Gravity.START));
             FrameLayout.LayoutParams buttons=new FrameLayout.LayoutParams(-1,dp(96),Gravity.BOTTOM|Gravity.END);buttons.leftMargin=width;
             miniControls.setLayoutParams(buttons);miniControls.setVisibility(View.VISIBLE);web.bringToFront();miniControls.bringToFront();
@@ -664,6 +677,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        savePosition(true);
         if (recentlyPlaying()) prepareDeparture();
         super.onPause();
     }
@@ -750,13 +764,7 @@ public class MainActivity extends Activity {
     private void injectSettings() {
         if (web == null || !isYouTube(web.getUrl())) return;
         web.evaluateJavascript("window.__ylBackground=" + prefs.getBoolean("background", true) + ";" + playbackScript + "\n" + adScript, null);
-        try (InputStream stream = getAssets().open("focus.js")) {
-            byte[] bytes = new byte[stream.available()];
-            int read = stream.read(bytes);
-            if (read > 0) {
-                web.evaluateJavascript(new String(bytes, 0, read, StandardCharsets.UTF_8), null);
-            }
-        } catch (Exception ignored) { }
+        web.evaluateJavascript(focusScript, null);
         String settings = "(function(){window.__ylSpeed=" + speed +
             ";window.__ylOptions={shorts:" + prefs.getBoolean("shorts", true) +
             ",home:" + prefs.getBoolean("home", true) +
@@ -808,8 +816,10 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        savePosition(true);
         backgroundArmed = false;
         artworkWorker.shutdownNow();
+        artworkCache.evictAll();
         destroyBrowse();
         if (mediaSession != null) { mediaSession.setActive(false); mediaSession.release(); }
         handler.removeCallbacks(syncPosition);
