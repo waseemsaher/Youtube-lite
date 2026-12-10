@@ -2,6 +2,9 @@ package com.youtubelite.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.graphics.Rect;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import android.content.pm.ActivityInfo;
 import android.view.WindowManager;
 import android.graphics.drawable.GradientDrawable;
@@ -50,13 +53,17 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private FrameLayout root, browserContainer;
     private LinearLayout controls;
-    private Button reloadButton;
     private int previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     private WebView web;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private boolean restoring;
     private boolean playing;
+    private boolean hasVideo;
+    private boolean activityVisible = true;
+    private String playbackScript = "";
+    private String adScript = "";
+    private boolean useEarlyScript;
     private boolean inPip;
     private boolean serviceRunning;
     private float touchDownX, touchDownY;
@@ -75,7 +82,7 @@ public class MainActivity extends Activity {
                     }
                 });
             }
-            handler.postDelayed(this, 4000);
+            handler.postDelayed(this, 2000);
         }
     };
 
@@ -96,28 +103,11 @@ public class MainActivity extends Activity {
         // No custom toolbar. YouTube occupies the whole display.
         browserContainer = new FrameLayout(this);
         page.addView(browserContainer, new LinearLayout.LayoutParams(-1, 0, 1));
-        web = new WebView(this);
+        web = new PlaybackWebView(this);
+        playbackScript = readAsset("playback.js");
+        adScript = readAsset("ads.js");
         web.setBackgroundColor(Color.BLACK);
         browserContainer.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        reloadButton = new Button(this);
-        reloadButton.setText("⟳");
-        reloadButton.setContentDescription("Reload YouTube page");
-        reloadButton.setTextColor(Color.WHITE);
-        reloadButton.setTextSize(25);
-        reloadButton.setAllCaps(false);
-        reloadButton.setPadding(0, 0, 0, 0);
-        reloadButton.setMinWidth(0);
-        reloadButton.setMinimumWidth(0);
-        GradientDrawable reloadBg = new GradientDrawable();
-        reloadBg.setColor(0xB8222222);
-        reloadBg.setCornerRadius(dp(22));
-        reloadButton.setBackground(reloadBg);
-        FrameLayout.LayoutParams reloadParams = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END | Gravity.TOP);
-        reloadParams.topMargin = dp(62);
-        reloadParams.rightMargin = dp(10);
-        browserContainer.addView(reloadButton, reloadParams);
-        reloadButton.setOnClickListener(v -> web.reload());
-        reloadButton.setOnLongClickListener(v -> { showLiteSettings(); return true; });
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -129,7 +119,21 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         CookieManager.getInstance().setAcceptCookie(true);
+        Set<String> origins = new HashSet<>(Arrays.asList("https://youtube.com", "https://*.youtube.com"));
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "YLMedia", origins, (view, message, sourceOrigin, isMainFrame, reply) -> {
+                if (!isMainFrame || !isYouTube(sourceOrigin.toString())) return;
+                String state = message.getData();
+                if ("playing".equals(state)) updatePlaybackState(true, true);
+                else if ("paused".equals(state)) updatePlaybackState(false, true);
+                else if ("empty".equals(state)) updatePlaybackState(false, false);
+            });
+        }
+        useEarlyScript = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
+        if (useEarlyScript) WebViewCompat.addDocumentStartJavaScript(web,
+            "window.__ylBackground=" + prefs.getBoolean("background", true) + ";" + playbackScript + "\n" + adScript, origins);
         final GestureDetector gesture = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent event) { return true; }
             @Override public void onLongPress(MotionEvent event) {
                 if (touchDownX < dp(115) && touchDownY < dp(105)) showLiteSettings();
             }
@@ -141,6 +145,7 @@ public class MainActivity extends Activity {
         });
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                updatePlaybackState(false, false);
                 if (isShortsUrl(url) && prefs.getBoolean("shorts", true)) { view.stopLoading(); view.loadUrl(HOME); }
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -154,10 +159,12 @@ public class MainActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 String host = request.getUrl().getHost();
                 if (host != null) {
+                    String path = request.getUrl().getPath();
+                    if (isYouTube(request.getUrl().toString()) && path != null && (path.startsWith("/pagead/") || path.startsWith("/api/stats/ads") || path.startsWith("/get_midroll_info") || path.startsWith("/ptracking"))) return emptyResponse();
                     String h = host.toLowerCase(java.util.Locale.ROOT);
                     for (String blocked : adHosts) {
                         if (h.equals(blocked) || h.endsWith("." + blocked)) {
-                            return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+                            return emptyResponse();
                         }
                     }
                 }
@@ -189,7 +196,7 @@ public class MainActivity extends Activity {
                 getWindow().getDecorView().setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-                reloadButton.setVisibility(View.GONE);
+                updatePipParams();
             }
             @Override public void onHideCustomView() { closeFullscreen(); }
         });
@@ -199,7 +206,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Hold the YouTube logo for Lite settings", Toast.LENGTH_LONG).show();
             prefs.edit().putBoolean("tipShown", true).apply();
         }
-        handler.postDelayed(syncPosition, 4000);
+        handler.postDelayed(syncPosition, 1000);
     }
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -235,10 +242,11 @@ public class MainActivity extends Activity {
                 }
                 case 4: web.loadUrl(HOME); break;
                 case 5: enterPipIfPossible(); break;
-                case 6: prefs.edit().putBoolean("pip", !prefs.getBoolean("pip", true)).apply(); break;
+                case 6: prefs.edit().putBoolean("pip", !prefs.getBoolean("pip", true)).apply(); updatePipParams(); break;
                 case 7:
                     prefs.edit().putBoolean("background", !prefs.getBoolean("background", true)).apply();
                     if (!prefs.getBoolean("background", true)) stopPlaybackService();
+                    injectSettings(); updatePlaybackState(playing, hasVideo);
                     break;
                 case 8: showDirectDownloadDialog(); break;
             }
@@ -250,20 +258,54 @@ public class MainActivity extends Activity {
         catch (Exception e) { return false; }
     }
 
+    private WebResourceResponse emptyResponse() {
+        return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content",
+                java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+    }
+
+    private String readAsset(String name) {
+        try (InputStream input = getAssets().open(name);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096]; int n;
+            while ((n = input.read(buffer)) != -1) out.write(buffer, 0, n);
+            return out.toString("UTF-8");
+        } catch (Exception e) { return ""; }
+    }
+
+    private final class PlaybackWebView extends WebView {
+        PlaybackWebView(android.content.Context context) { super(context); }
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            if (visibility != View.VISIBLE && prefs != null &&
+                prefs.getBoolean("background", true) && playing) {
+                super.onWindowVisibilityChanged(View.VISIBLE);
+            } else super.onWindowVisibilityChanged(visibility);
+        }
+    }
+
     private void pollPlaying() {
-        web.evaluateJavascript("(function(){var v=document.querySelector('video');return !!(v&&!v.paused&&!v.ended&&v.readyState>=2)})()", result -> {
-            playing = "true".equals(result);
-            if (playing && prefs.getBoolean("background", true) && !serviceRunning) {
+        if (web == null) return;
+        web.evaluateJavascript("(function(){var v=document.querySelector('video');return v?(v.paused||v.ended?'paused':'playing'):'empty'})()", result -> {
+            if (org.json.JSONObject.quote("playing").equals(result)) updatePlaybackState(true, true);
+            else if (org.json.JSONObject.quote("paused").equals(result)) updatePlaybackState(false, true);
+            else if (org.json.JSONObject.quote("empty").equals(result)) updatePlaybackState(false, false);
+        });
+    }
+
+    private void updatePlaybackState(boolean nowPlaying, boolean videoPresent) {
+        if (isFinishing() || isDestroyed()) return;
+        boolean changed = playing != nowPlaying || hasVideo != videoPresent;
+        playing = nowPlaying;
+        hasVideo = videoPresent;
+        if (changed) updatePipParams();
+        if (playing && prefs.getBoolean("background", true)) {
+            if (!serviceRunning && activityVisible) {
                 try {
                     android.content.Intent intent = new android.content.Intent(this, PlaybackService.class);
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
-                    else startService(intent);
+                    startForegroundService(intent);
                     serviceRunning = true;
-                } catch (Exception ignored) { }
-            } else if ((!playing || !prefs.getBoolean("background", true)) && serviceRunning && !inPip) {
-                stopPlaybackService();
+                } catch (RuntimeException e) { android.util.Log.w("YouTubeLite", "Background service unavailable", e); }
             }
-        });
+        } else if (serviceRunning) stopPlaybackService();
     }
 
     private void stopPlaybackService() {
@@ -271,27 +313,65 @@ public class MainActivity extends Activity {
         serviceRunning = false;
     }
 
+    private boolean pipSupported() {
+        return getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private PictureInPictureParams pipParams(boolean automatic) {
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder().setAspectRatio(new Rational(16,9));
+        Rect rect = new Rect();
+        View player = fullscreen != null ? fullscreen : web;
+        if (player != null && player.getGlobalVisibleRect(rect) && !rect.isEmpty()) builder.setSourceRectHint(rect);
+        if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(automatic).setSeamlessResizeEnabled(false);
+        return builder.build();
+    }
+
+    private void updatePipParams() {
+        if (!pipSupported() || isFinishing() || isDestroyed()) return;
+        try { setPictureInPictureParams(pipParams(playing && prefs.getBoolean("pip", true))); }
+        catch (RuntimeException e) { android.util.Log.w("YouTubeLite","PiP parameters rejected",e); }
+    }
+
     private boolean enterPipIfPossible() {
-        if (Build.VERSION.SDK_INT < 26 || !getPackageManager().hasSystemFeature(
-                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            Toast.makeText(this, "Picture-in-Picture isn't supported on this device", Toast.LENGTH_LONG).show();
+        if (!pipSupported()) {
+            Toast.makeText(this, "Picture-in-Picture is unavailable on this device", Toast.LENGTH_LONG).show();
             return false;
         }
-        if (!playing || !prefs.getBoolean("pip", true)) return false;
+        if (!prefs.getBoolean("pip", true)) {
+            Toast.makeText(this, "Enable Picture-in-Picture in Lite settings first", Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        if (!hasVideo && fullscreen == null && (web == null || !String.valueOf(web.getUrl()).contains("/watch"))) {
+            Toast.makeText(this, "Open a video first", Toast.LENGTH_SHORT).show();
+            return false;
+        }
         try {
-            if (fullscreen != null) closeFullscreen();
-            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
-                .setAspectRatio(new Rational(16, 9));
-            return enterPictureInPictureMode(builder.build());
-        } catch (Exception e) {
-            Toast.makeText(this, "Picture-in-Picture unavailable: check Android app permissions", Toast.LENGTH_LONG).show();
+            // Do not dismiss WebView's native fullscreen surface before entering PiP.
+            boolean entered = enterPictureInPictureMode(pipParams(false));
+            if (!entered) Toast.makeText(this, "Allow Picture-in-Picture in Android app settings", Toast.LENGTH_LONG).show();
+            return entered;
+        } catch (RuntimeException e) {
+            android.util.Log.w("YouTubeLite","PiP entry failed",e);
+            Toast.makeText(this, "PiP unavailable: check Android app settings", Toast.LENGTH_LONG).show();
             return false;
         }
     }
 
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (!isFinishing()) enterPipIfPossible();
+        if (Build.VERSION.SDK_INT < 31 && playing && prefs.getBoolean("pip", true)) enterPipIfPossible();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        activityVisible = true;
+        if (web != null) { web.onResume(); pollPlaying(); }
+    }
+
+    @Override protected void onStop() {
+        activityVisible = false;
+        if (web != null && !inPip && !prefs.getBoolean("background", true)) web.onPause();
+        super.onStop();
     }
 
     private void showDirectDownloadDialog() {
@@ -321,8 +401,8 @@ public class MainActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean active, android.content.res.Configuration configuration) {
         super.onPictureInPictureModeChanged(active, configuration);
         inPip = active;
-        if (reloadButton != null) reloadButton.setVisibility(active ? View.GONE : View.VISIBLE);
-        if (web != null) web.evaluateJavascript("(function(){document.documentElement.classList.toggle('yl-pip'," + active + ")})()", null);
+        if (web != null) web.evaluateJavascript("(function(){document.documentElement.classList.toggle('yl-pip'," + (active && fullscreen == null) + ")})()", null);
+        if (!active) updatePipParams();
     }
 
     private String formatSpeed(double value) {
@@ -368,6 +448,7 @@ public class MainActivity extends Activity {
 
     private void injectSettings() {
         if (web == null || !isYouTube(web.getUrl())) return;
+        web.evaluateJavascript("window.__ylBackground=" + prefs.getBoolean("background", true) + ";" + playbackScript + "\n" + adScript, null);
         try (InputStream stream = getAssets().open("focus.js")) {
             byte[] bytes = new byte[stream.available()];
             int read = stream.read(bytes);
@@ -408,9 +489,9 @@ public class MainActivity extends Activity {
         fullscreen = null;
         setRequestedOrientation(previousOrientation);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
-        reloadButton.setVisibility(inPip ? View.GONE : View.VISIBLE);
         if (fullscreenCallback != null) fullscreenCallback.onCustomViewHidden();
         fullscreenCallback = null;
+        updatePipParams();
     }
 
     @Override public void onBackPressed() {

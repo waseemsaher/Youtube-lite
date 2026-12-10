@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.IBinder;
 
 public class PlaybackService extends Service {
+    private android.os.PowerManager.WakeLock wakeLock;
     private static final String CHANNEL = "youtube_lite_playback";
     @Override public void onCreate() {
         super.onCreate();
@@ -31,7 +32,19 @@ public class PlaybackService extends Service {
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(pending).setOngoing(true).build();
         startForeground(75, notification);
-        return START_STICKY;
+        if (wakeLock == null) {
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "YouTubeLite:playback");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire();
+            }
+        }
+        return START_NOT_STICKY;
+    }
+    @Override public void onDestroy() {
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }
 }

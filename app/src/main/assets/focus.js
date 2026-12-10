@@ -26,10 +26,10 @@
       'ytm-comment-section-renderer', 'ytm-comments-entry-point-header-renderer',
       'ytm-comments-entry-point-renderer', 'ytm-engagement-panel-section-list-renderer[target-id*="comments"]'
     );
-    rules.push('html.yl-pip body > :not(video):not(.html5-video-player) { visibility:hidden!important }');
-    style.textContent = rules.filter(function(x){return x.indexOf('html.yl-pip')!==0;})
+    var css = rules
       .map(function(x){return x+'{display:none!important}';}).join('\n') +
-      '\nhtml.yl-pip video{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:2147483647!important;object-fit:contain!important;background:black!important}';
+      '\nhtml.yl-pip video{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:2147483647!important;object-fit:contain!important;background:black!important;transform:none!important}'+ '\nhtml.yl-pip body{overflow:hidden!important;background:black!important}html.yl-pip ytm-header-bar,html.yl-pip ytm-pivot-bar-renderer,html.yl-pip ytm-watch-metadata{visibility:hidden!important}';
+    if(style.textContent!==css)style.textContent=css;
     var v = document.querySelector('video');
     if (v && window.__ylSpeed && Math.abs(v.playbackRate - window.__ylSpeed) > .01) v.playbackRate = window.__ylSpeed;
     if (options.shorts && location.pathname.indexOf('/shorts/') === 0 && lastPath !== location.pathname) {
@@ -39,6 +39,13 @@
     // Best-effort ad UI skipping: YouTube can change its player implementation.
     var skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[aria-label="Skip Ads"], button[aria-label="Skip ad"]');
     if (skip) skip.click();
+    var adPlayer = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+    if (adPlayer && adPlayer.querySelector('.ytp-ad-preview-container, .ytp-ad-text, .ytp-ad-player-overlay, .ytp-ad-skip-button-container')) {
+      var adVideo = adPlayer.querySelector('video');
+      if (adVideo && Number.isFinite(adVideo.duration) && adVideo.duration > 0 && adVideo.duration <= 120 && adVideo.currentTime < adVideo.duration - 0.2) {
+        try { adVideo.currentTime = adVideo.duration; } catch(e) {}
+      }
+    }
     if (options.autoplay) {
       var autoplay = document.querySelector('[aria-label="Autoplay is on"]');
       if (autoplay) autoplay.click();
