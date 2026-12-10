@@ -2,6 +2,13 @@ package com.youtubelite.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.pm.ActivityInfo;
+import android.view.WindowManager;
+import android.graphics.drawable.GradientDrawable;
+import android.content.res.Configuration;
+import android.net.Uri;
+import android.app.DownloadManager;
+import android.os.Environment;
 import android.app.PictureInPictureParams;
 import android.os.Build;
 import android.util.Rational;
@@ -43,6 +50,8 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private FrameLayout root, browserContainer;
     private LinearLayout controls;
+    private Button reloadButton;
+    private int previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     private WebView web;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
@@ -84,13 +93,31 @@ public class MainActivity extends Activity {
         controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER_VERTICAL);
         controls.setBackgroundColor(Color.rgb(23, 23, 23));
-        // No visible toolbar: YouTube uses the entire screen.
-        // In fullscreen, no custom toolbar to hide.
+        // No custom toolbar. YouTube occupies the whole display.
         browserContainer = new FrameLayout(this);
         page.addView(browserContainer, new LinearLayout.LayoutParams(-1, 0, 1));
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
         browserContainer.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        reloadButton = new Button(this);
+        reloadButton.setText("⟳");
+        reloadButton.setContentDescription("Reload YouTube page");
+        reloadButton.setTextColor(Color.WHITE);
+        reloadButton.setTextSize(25);
+        reloadButton.setAllCaps(false);
+        reloadButton.setPadding(0, 0, 0, 0);
+        reloadButton.setMinWidth(0);
+        reloadButton.setMinimumWidth(0);
+        GradientDrawable reloadBg = new GradientDrawable();
+        reloadBg.setColor(0xB8222222);
+        reloadBg.setCornerRadius(dp(22));
+        reloadButton.setBackground(reloadBg);
+        FrameLayout.LayoutParams reloadParams = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END | Gravity.TOP);
+        reloadParams.topMargin = dp(62);
+        reloadParams.rightMargin = dp(10);
+        browserContainer.addView(reloadButton, reloadParams);
+        reloadButton.setOnClickListener(v -> web.reload());
+        reloadButton.setOnLongClickListener(v -> { showLiteSettings(); return true; });
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -118,6 +145,10 @@ public class MainActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
+                if (isShortsUrl(url) && prefs.getBoolean("shorts", true)) {
+                    view.loadUrl(HOME);
+                    return true;
+                }
                 return !isYouTube(url) && !isGoogleLogin(url);
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -153,7 +184,12 @@ public class MainActivity extends Activity {
                 fullscreen = view;
                 fullscreenCallback = callback;
                 root.addView(view, new FrameLayout.LayoutParams(-1, -1));
-                controls.setVisibility(View.GONE);
+                previousOrientation = getRequestedOrientation();
+                if (!inPip) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                reloadButton.setVisibility(View.GONE);
             }
             @Override public void onHideCustomView() { closeFullscreen(); }
         });
@@ -182,26 +218,29 @@ public class MainActivity extends Activity {
     }
 
     private void showLiteSettings() {
-        String[] actions = {"Playback speed: " + formatSpeed(speed) + "x", "Focus mode", "Resume last video",
-            "Home", "Picture-in-Picture: " + (prefs.getBoolean("pip", true) ? "On" : "Off"),
-            "Background audio: " + (prefs.getBoolean("background", true) ? "On" : "Off")};
+        String[] actions = {"Reload", "Playback speed: " + formatSpeed(speed) + "x", "Focus mode",
+            "Resume last video", "Home", "Enter Picture-in-Picture",
+            "Picture-in-Picture: " + (prefs.getBoolean("pip", true) ? "On" : "Off"),
+            "Background audio: " + (prefs.getBoolean("background", true) ? "On" : "Off"),
+            "Download direct file URL (not YouTube streams)"};
         new AlertDialog.Builder(this).setTitle("YouTube Lite settings").setItems(actions, (d, choice) -> {
             switch (choice) {
-                case 0: showSpeedPicker(); break;
-                case 1: showFocusPicker(); break;
-                case 2: {
+                case 0: web.reload(); break;
+                case 1: showSpeedPicker(); break;
+                case 2: showFocusPicker(); break;
+                case 3: {
                     String url = prefs.getString("lastUrl", HOME);
-                    if (isYouTube(url) && !isShortsUrl(url)) {
-                        restoring = true; web.loadUrl(url);
-                    }
+                    if (isYouTube(url) && !isShortsUrl(url)) { restoring = true; web.loadUrl(url); }
                     break;
                 }
-                case 3: web.loadUrl(HOME); break;
-                case 4: prefs.edit().putBoolean("pip", !prefs.getBoolean("pip", true)).apply(); break;
-                case 5:
+                case 4: web.loadUrl(HOME); break;
+                case 5: enterPipIfPossible(); break;
+                case 6: prefs.edit().putBoolean("pip", !prefs.getBoolean("pip", true)).apply(); break;
+                case 7:
                     prefs.edit().putBoolean("background", !prefs.getBoolean("background", true)).apply();
                     if (!prefs.getBoolean("background", true)) stopPlaybackService();
                     break;
+                case 8: showDirectDownloadDialog(); break;
             }
         }).show();
     }
@@ -232,20 +271,57 @@ public class MainActivity extends Activity {
         serviceRunning = false;
     }
 
+    private boolean enterPipIfPossible() {
+        if (Build.VERSION.SDK_INT < 26 || !getPackageManager().hasSystemFeature(
+                android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            Toast.makeText(this, "Picture-in-Picture isn't supported on this device", Toast.LENGTH_LONG).show();
+            return false;
+        }
+        if (!playing || !prefs.getBoolean("pip", true)) return false;
+        try {
+            if (fullscreen != null) closeFullscreen();
+            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(16, 9));
+            return enterPictureInPictureMode(builder.build());
+        } catch (Exception e) {
+            Toast.makeText(this, "Picture-in-Picture unavailable: check Android app permissions", Toast.LENGTH_LONG).show();
+            return false;
+        }
+    }
+
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (Build.VERSION.SDK_INT >= 26 && playing && prefs.getBoolean("pip", true)) {
-            try {
-                PictureInPictureParams params = new PictureInPictureParams.Builder()
-                    .setAspectRatio(new Rational(16, 9)).build();
-                enterPictureInPictureMode(params);
-            } catch (RuntimeException ignored) { }
-        }
+        if (!isFinishing()) enterPipIfPossible();
+    }
+
+    private void showDirectDownloadDialog() {
+        final android.widget.EditText field = new android.widget.EditText(this);
+        field.setHint("https://example.com/video.mp4");
+        field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        new AlertDialog.Builder(this).setTitle("Download a direct media file")
+            .setMessage("Only direct HTTPS file URLs you have permission to save. YouTube watch links cannot be downloaded this way.")
+            .setView(field).setPositiveButton("Download", (dialog, which) -> {
+                try {
+                    Uri uri = Uri.parse(field.getText().toString().trim());
+                    if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+                        || isYouTube(uri.toString())) throw new IllegalArgumentException();
+                    DownloadManager.Request request = new DownloadManager.Request(uri);
+                    request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
+                        "YouTubeLite-" + System.currentTimeMillis() + ".mp4");
+                    DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                    manager.enqueue(request);
+                    Toast.makeText(this, "Download started", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Toast.makeText(this, "Please enter a valid direct HTTPS file URL", Toast.LENGTH_LONG).show();
+                }
+            }).setNegativeButton("Cancel", null).show();
     }
 
     @Override public void onPictureInPictureModeChanged(boolean active, android.content.res.Configuration configuration) {
         super.onPictureInPictureModeChanged(active, configuration);
         inPip = active;
+        if (reloadButton != null) reloadButton.setVisibility(active ? View.GONE : View.VISIBLE);
         if (web != null) web.evaluateJavascript("(function(){document.documentElement.classList.toggle('yl-pip'," + active + ")})()", null);
     }
 
@@ -330,7 +406,9 @@ public class MainActivity extends Activity {
         if (fullscreen == null) return;
         root.removeView(fullscreen);
         fullscreen = null;
-        // Fullscreen player is restored to the normal YouTube screen.
+        setRequestedOrientation(previousOrientation);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+        reloadButton.setVisibility(inPip ? View.GONE : View.VISIBLE);
         if (fullscreenCallback != null) fullscreenCallback.onCustomViewHidden();
         fullscreenCallback = null;
     }
