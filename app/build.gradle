@@ -10,6 +10,9 @@ android {
         versionCode 8
         versionName '0.8.0'
     }
+    // This build is distributed as a sideloaded APK, not through Google Play.
+    // Keep target SDK unchanged to preserve the tested playback behavior.
+    lint { disable 'ExpiredTargetSdkVersion' }
     buildTypes {
         release {
             minifyEnabled true
