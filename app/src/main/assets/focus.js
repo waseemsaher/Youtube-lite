@@ -40,12 +40,6 @@
       if (autoplay) autoplay.click();
     }
   };
-  var scheduled = false;
-  new MutationObserver(function() {
-    if (scheduled) return;
-    scheduled = true;
-    setTimeout(function(){scheduled=false;window.__ylApply();}, 450);
-  }).observe(document.documentElement, {childList:true, subtree:true});
   document.addEventListener('yt-navigate-finish', window.__ylApply);
   setInterval(window.__ylApply, 2000);
   window.__ylApply();
