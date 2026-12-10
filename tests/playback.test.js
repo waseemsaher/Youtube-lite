@@ -66,3 +66,25 @@ vm.runInContext('window=globalThis;top=window;HTMLMediaElement.prototype.play=fu
 vm.runInContext(get('browse.js'),b);
 assert.doesNotThrow(()=>vm.runInContext('new HTMLMediaElement().play()',b));
 console.log('Compact recovery budget, explicit pause, floating controls and browse media isolation tests passed.');
+
+// Page-issued pause and explicit user pause are distinct in compact modes.
+const compactEvents={}, compactTasks=[];
+function FakeMedia(){this.paused=false;this.ended=false;this.isConnected=true;}
+FakeMedia.prototype.pause=function(){this.paused=true;if(compactEvents.pause)compactEvents.pause();};
+FakeMedia.prototype.play=function(){this.paused=false;if(compactEvents.play)compactEvents.play();return Promise.resolve();};
+FakeMedia.prototype.addEventListener=function(n,f){compactEvents[n]=f;};
+FakeMedia.prototype.removeEventListener=function(){};
+const mainVideo=new FakeMedia();
+const cp=vm.createContext({document:{readyState:'complete',querySelector:()=>mainVideo,addEventListener(){}},Document:function(){},HTMLMediaElement:FakeMedia,setInterval(){},setTimeout(fn){compactTasks.push(fn);},addEventListener(){},YLMedia:{postMessage(){}}});
+vm.runInContext('window=globalThis;top=window;__ylBackground=true;',cp);
+vm.runInContext(get('playback.js'),cp);
+cp.__ylSetPipMode(true);
+for(let i=0;i<20;i++)mainVideo.pause();
+assert.equal(mainVideo.paused,false);assert.equal(compactTasks.length,0);
+cp.__ylMediaCommand('pause',0);assert.equal(mainVideo.paused,true);
+cp.__ylMediaCommand('play',0);assert.equal(mainVideo.paused,false);
+cp.__ylSetPipMode(false);mainVideo.pause();assert.equal(mainVideo.paused,true);
+cp.__ylMediaCommand('play',0);cp.__ylSetMiniMode(true);mainVideo.pause();assert.equal(mainVideo.paused,false);
+cp.__ylSetMiniMode(false);mainVideo.pause();assert.equal(mainVideo.paused,true);
+assert.ok(src.includes('fitCompactWeb'));assert.ok(src.includes('normalWebWidth'));
+console.log('Compact page-pause isolation and normal playback controls passed.');

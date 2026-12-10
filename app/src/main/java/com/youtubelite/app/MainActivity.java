@@ -90,6 +90,8 @@ public class MainActivity extends Activity {
     private android.widget.ImageButton miniPlay;
     private float miniX = -1, miniY = -1;
     private int miniWidth, miniHeight;
+    private int normalWebWidth;
+    private boolean pipTransition;
     private long mediaRevision;
     private String browseOnlyScript = "";
     private boolean miniActive, miniGesture, miniConsumed;
@@ -135,6 +137,11 @@ public class MainActivity extends Activity {
         web.setBackgroundColor(Color.BLACK);
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         browserContainer.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        browserContainer.addOnLayoutChangeListener((v,l,top,r,b,ol,ot,orr,ob)->{
+            if(web==null)return;
+            if(inPip&&fullscreen==null){if(miniActive)applyMiniLayout();else applyExternalPipLayout();}
+            else if(!miniActive&&!pipTransition&&r-l>dp(280))normalWebWidth=r-l;
+        });
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -310,7 +317,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean keepRendererActive() {
-        return prefs != null && prefs.getBoolean("background", true) && backgroundArmed;
+        return prefs != null && ((prefs.getBoolean("background", true) && backgroundArmed) || ((miniActive || inPip || pipTransition) && playing));
     }
 
     private final class PlaybackWebView extends WebView {
@@ -338,7 +345,7 @@ public class MainActivity extends Activity {
         if (nowPlaying) lastPlayingAt = android.os.SystemClock.elapsedRealtime();
         if (nowPlaying && prefs.getBoolean("background", true)) backgroundArmed = true;
         if (!videoPresent || (!nowPlaying && activityVisible && !leaving && !inPip && !miniActive)) { backgroundArmed = false; if (!nowPlaying) lastPlayingAt = 0; }
-        if (changed) updatePipParams();
+        if (changed&&!pipTransition) updatePipParams();
         if (changed && miniPlay != null) { miniPlay.setImageResource(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play); miniPlay.setContentDescription(playing ? "Pause" : "Play"); }
         updateMediaSession();
         if (keepRendererActive()) {
@@ -398,7 +405,7 @@ public class MainActivity extends Activity {
         detailsPending = true;
         final int generation = pageGeneration;
         final long revision = mediaRevision;
-        web.evaluateJavascript("(function(){var v=document.querySelector('video');if(!v)return null;var r=v.getBoundingClientRect();return {active:!v.paused&&!v.ended,w:v.videoWidth,h:v.videoHeight,x:r.left,y:r.top,rw:r.width,rh:r.height,vw:window.innerWidth,vh:window.innerHeight,d:Number.isFinite(v.duration)?v.duration:-1,p:v.currentTime,rate:v.playbackRate,title:(document.title||'YouTube Lite').replace(/ - YouTube$/,''),id:new URL(location.href).searchParams.get('v')||'',artist:(navigator.mediaSession&&navigator.mediaSession.metadata&&navigator.mediaSession.metadata.artist)||((window.ytInitialPlayerResponse||{}).videoDetails||{}).author||''}})()", result -> {
+        web.evaluateJavascript("(function(){var v=window.__ylVideo?window.__ylVideo():document.querySelector('video');if(!v)return null;var r=v.getBoundingClientRect();return {active:!v.paused&&!v.ended,w:v.videoWidth,h:v.videoHeight,x:r.left,y:r.top,rw:r.width,rh:r.height,vw:window.innerWidth,vh:window.innerHeight,d:Number.isFinite(v.duration)?v.duration:-1,p:v.currentTime,rate:v.playbackRate,title:(document.title||'YouTube Lite').replace(/ - YouTube$/,''),id:new URL(location.href).searchParams.get('v')||'',artist:(navigator.mediaSession&&navigator.mediaSession.metadata&&navigator.mediaSession.metadata.artist)||((window.ytInitialPlayerResponse||{}).videoDetails||{}).author||''}})()", result -> {
             if (generation != pageGeneration || isDestroyed()) return;
             detailsPending = false;
             if ("null".equals(result) || result == null) { if(revision==mediaRevision) updatePlaybackState(false, false); return; }
@@ -415,11 +422,12 @@ public class MainActivity extends Activity {
                 requestArtwork(data.optString("id",""));
                 Rect oldRect = videoRect == null ? null : new Rect(videoRect);
                 if(!inPip&&fullscreen==null&&web.getWidth()>0&&data.optDouble("vw",0)>0){
-                    double scale=(double)web.getWidth()/data.optDouble("vw");
+                    double scale=(double)web.getWidth()/data.optDouble("vw")*web.getScaleX();
+                    double scaleY=(double)web.getHeight()/Math.max(1,data.optDouble("vh",web.getHeight()))*web.getScaleY();
                     int[] loc=new int[2];web.getLocationOnScreen(loc);
-                    Rect r=new Rect(loc[0]+(int)(data.optDouble("x")*scale),loc[1]+(int)(data.optDouble("y")*scale),
+                    Rect r=new Rect(loc[0]+(int)(data.optDouble("x")*scale),loc[1]+(int)(data.optDouble("y")*scaleY),
                         loc[0]+(int)((data.optDouble("x")+data.optDouble("rw"))*scale),
-                        loc[1]+(int)((data.optDouble("y")+data.optDouble("rh"))*scale));
+                        loc[1]+(int)((data.optDouble("y")+data.optDouble("rh"))*scaleY));
                     Rect visible=new Rect();
                     if(web.getGlobalVisibleRect(visible)&&r.intersect(visible)&&!r.isEmpty()) videoRect=r; else videoRect=null;
                 }
@@ -529,6 +537,7 @@ public class MainActivity extends Activity {
     @SuppressLint("SetJavaScriptEnabled")
     private void enterMiniPlayer() {
         if(miniActive||inPip||fullscreen!=null||!hasVideo||web==null)return;
+        if(web.getWidth()>dp(280))normalWebWidth=web.getWidth();
         miniActive=true;
         miniX=-1; miniY=-1;
         web.evaluateJavascript("if(window.__ylSetMiniMode)window.__ylSetMiniMode(true)",null);
@@ -629,21 +638,41 @@ public class MainActivity extends Activity {
         if(!miniActive||web==null)return;
         if(inPip){
             browseWeb.onPause();browseWeb.setVisibility(View.GONE);miniControls.setVisibility(View.GONE);
-            web.setClipToOutline(false);web.setTranslationX(0);web.setTranslationY(0);
-            web.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));web.bringToFront();
+            web.setClipToOutline(false);applyExternalPipLayout();web.bringToFront();
         }else{
             int parentW=browserContainer.getWidth(),parentH=browserContainer.getHeight();
             miniWidth=Math.min(dp(212),Math.max(dp(120),(int)(parentW*0.55f)));
             float ratio=Math.max(0.75f,Math.min(2.39f,(float)videoWidth/Math.max(1,videoHeight)));
             miniHeight=Math.max(dp(86),Math.min(dp(230),(int)(miniWidth/ratio)));
             browseWeb.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));browseWeb.setVisibility(View.VISIBLE);browseWeb.onResume();
-            web.setBackground(rounded(Color.BLACK,12));web.setClipToOutline(true);
-            web.setLayoutParams(new FrameLayout.LayoutParams(miniWidth,miniHeight,Gravity.TOP|Gravity.LEFT));
+            fitCompactWeb(miniWidth,miniHeight);
+            web.setBackground(rounded(Color.BLACK,Math.max(12,(int)(12/Math.max(.1f,web.getScaleX())))));web.setClipToOutline(true);
             miniControls.setLayoutParams(new FrameLayout.LayoutParams(miniWidth,miniHeight,Gravity.TOP|Gravity.LEFT));
             miniControls.setVisibility(View.VISIBLE);web.bringToFront();miniControls.bringToFront();
             if(miniX<0||miniY<0)moveMini(parentW-miniWidth-dp(8),parentH-miniHeight-dp(64));else moveMini(miniX,miniY);
         }
         web.evaluateJavascript("if(window.__ylPipLayout)window.__ylPipLayout(true)",null);
+    }
+    // Keep a normal-width viewport even when the native window is tiny.
+    private void fitCompactWeb(int width,int height){
+        if(web==null||width<=0||height<=0)return;
+        int logicalW=Math.max(dp(360),normalWebWidth);
+        int logicalH=Math.max(1,Math.round((float)logicalW*height/width));
+        android.view.ViewGroup.LayoutParams lp=web.getLayoutParams();
+        if(lp.width!=logicalW||lp.height!=logicalH)web.setLayoutParams(new FrameLayout.LayoutParams(logicalW,logicalH,Gravity.TOP|Gravity.LEFT));
+        web.setPivotX(0);web.setPivotY(0);
+        web.setScaleX((float)width/logicalW);web.setScaleY((float)height/logicalH);
+    }
+    private void applyExternalPipLayout(){
+        if(web==null||fullscreen!=null)return;
+        int w=browserContainer.getWidth(),h=browserContainer.getHeight();
+        if(w<=0||h<=0)return;
+        fitCompactWeb(w,h);web.setTranslationX(0);web.setTranslationY(0);web.setClipToOutline(false);
+    }
+    private void restoreNormalWeb(){
+        if(web==null)return;
+        web.setScaleX(1f);web.setScaleY(1f);web.setTranslationX(0);web.setTranslationY(0);web.setClipToOutline(false);web.setBackgroundColor(Color.BLACK);
+        web.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
     }
     @Override public void onConfigurationChanged(Configuration newConfig){
         super.onConfigurationChanged(newConfig);
@@ -656,8 +685,7 @@ public class MainActivity extends Activity {
     private void exitMiniPlayer(boolean close){
         if(!miniActive)return;
         miniActive=false;String target=browseResumeUrl;destroyBrowse();
-        web.setTranslationX(0);web.setTranslationY(0);web.setClipToOutline(false);web.setBackgroundColor(Color.BLACK);
-        web.setLayoutParams(new FrameLayout.LayoutParams(-1,-1));
+        restoreNormalWeb();
         web.evaluateJavascript("if(window.__ylPipLayout)window.__ylPipLayout(false);if(window.__ylSetMiniMode)window.__ylSetMiniMode(false)",null);
         if(close){mediaCommand("pause",0);web.loadUrl(isYouTube(target)&&!isWatchUrl(target)?target:HOME);}
         updatePipParams();
@@ -719,14 +747,16 @@ public class MainActivity extends Activity {
             (web == null || !String.valueOf(web.getUrl()).contains("/watch")))) return false;
         if (isInPictureInPictureMode()) return true;
         prepareDeparture();
+        if(!miniActive&&web!=null&&web.getWidth()>dp(280))normalWebWidth=web.getWidth();
+        setPipTransition(true);
         try {
             boolean entered = enterPictureInPictureMode(pipParams(false));
             pipStatus = entered ? "Entry accepted" : "Android rejected entry";
-            if (!entered) { leaving = false; setNativeBackground(false); }
+            if (!entered) { leaving = false; setNativeBackground(false); setPipTransition(false); }
             return entered;
         } catch (RuntimeException e) {
             pipStatus = "Entry: " + e.getClass().getSimpleName();
-            leaving = false; setNativeBackground(false);
+            leaving = false; setNativeBackground(false); setPipTransition(false);
             return false;
         }
     }
@@ -735,9 +765,16 @@ public class MainActivity extends Activity {
         return recentlyPlaying() && enterPipIfPossible();
     }
 
+    private void setPipTransition(boolean enabled){
+        if(pipTransition==enabled)return;
+        pipTransition=enabled;
+        if(web!=null)web.evaluateJavascript("if(window.__ylSetPipMode)window.__ylSetPipMode("+enabled+")",null);
+    }
+
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         prepareDeparture();
+        if(recentlyPlaying()&&prefs.getBoolean("pip",true)&&pipAllowed())setPipTransition(true);
         if (Build.VERSION.SDK_INT < 31 && recentlyPlaying() && prefs.getBoolean("pip", true)) enterPipIfPossible();
     }
 
@@ -751,6 +788,7 @@ public class MainActivity extends Activity {
         super.onResume();
         activityVisible = true;
         leaving = inPip || isInPictureInPictureMode();
+        if(!leaving)setPipTransition(false);
         setNativeBackground(leaving);
         if (web != null) { web.onResume(); pollPlaying(); }
         if (browseWeb != null && !inPip) browseWeb.onResume();
@@ -759,6 +797,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         activityVisible = false;
+        if(!inPip&&!isInPictureInPictureMode())setPipTransition(false);
         if (browseWeb != null) browseWeb.onPause();
         if (web != null && !inPip && !keepRendererActive()) web.onPause();
         super.onStop();
@@ -778,10 +817,14 @@ public class MainActivity extends Activity {
         super.onPictureInPictureModeChanged(active, configuration);
         inPip = active;
         pipStatus = active ? "Entered PiP" : "Exited PiP";
+        setPipTransition(active);
         if (active) { leaving = true; setNativeBackground(true); }
         else { leaving = false; setNativeBackground(false); }
         if (miniActive) applyMiniLayout();
-        else if (web != null) web.evaluateJavascript("if(window.__ylPipLayout)window.__ylPipLayout(" + (active && fullscreen == null) + ")", null);
+        else if (web != null) {
+            if(active&&fullscreen==null)applyExternalPipLayout();else if(!active)restoreNormalWeb();
+            web.evaluateJavascript("if(window.__ylPipLayout)window.__ylPipLayout(" + (active && fullscreen == null) + ")", null);
+        }
         if (!active) updatePipParams();
     }
 

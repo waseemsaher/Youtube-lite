@@ -50,6 +50,7 @@ public class PlaybackInstrumentedTest {
             waitFor(scenario,"document.querySelector('video').paused");
             scenario.onActivity(a->((MediaSession)field(a,"mediaSession")).getController().getTransportControls().play());
             waitFor(scenario,"!document.querySelector('video').paused");
+            assertEquals("true",js(scenario,"(function(){var n=document.createElement('ytm-pivot-bar-renderer');n.innerHTML='<ytm-pivot-bar-item-renderer tab-identifier=\"pivot-shorts\">Shorts</ytm-pivot-bar-item-renderer><ytm-pivot-bar-item-renderer>Home</ytm-pivot-bar-item-renderer><ytm-pivot-bar-item-renderer>فيديوهات قصيرة</ytm-pivot-bar-item-renderer>';document.body.appendChild(n);window.__ylOptions.shorts=true;window.__ylApply();var t=n.children;var on=getComputedStyle(t[0]).display==='none'&&getComputedStyle(t[2]).display==='none'&&getComputedStyle(t[1]).display!=='none';window.__ylOptions.shorts=false;window.__ylApply();var off=getComputedStyle(t[0]).display!=='none'&&getComputedStyle(t[2]).display!=='none';n.remove();window.__ylOptions.shorts=true;window.__ylApply();return on&&off})()"));
             assertEquals("true",js(scenario,"window.__ylPipLayout(true);(function(){var v=document.querySelector('video'),r=v.getBoundingClientRect();return Math.abs(r.width-innerWidth)<3&&Math.abs(r.height-innerHeight)<3&&getComputedStyle(v).objectFit==='contain'&&getComputedStyle(v.parentElement).overflow==='visible'})()"));
             assertEquals("true",js(scenario,"window.__ylPipLayout(false);!document.documentElement.classList.contains('yl-pip')&&!document.querySelector('video').classList.contains('yl-pip-video')"));
             assertEquals("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",MainActivity.thumbnailUrl("dQw4w9WgXcQ"));
@@ -64,6 +65,7 @@ public class PlaybackInstrumentedTest {
             waitFor(scenario,"document.documentElement.classList.contains('yl-pip')");
             assertEquals("true",js(scenario,"!document.querySelector('video').paused"));
             double miniStart=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
+            assertEquals("true",js(scenario,"(function(){var v=document.querySelector('video');for(var i=0;i<10;i++)v.pause();return !v.paused})()"));
             scenario.onActivity(a->{try{java.lang.reflect.Method m=MainActivity.class.getDeclaredMethod("moveMini",float.class,float.class);m.setAccessible(true);m.invoke(a,24f,24f);assertTrue(((WebView)field(a,"web")).getTranslationX()>=0);}catch(Exception e){throw new AssertionError(e);}});
             SystemClock.sleep(3500);
             assertTrue("Mini video keeps advancing while moved",Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"))>miniStart);
@@ -86,10 +88,13 @@ public class PlaybackInstrumentedTest {
             assertTrue("Android entered PiP",pip.get());
             waitFor(scenario,"document.documentElement.classList.contains('yl-pip')");
             assertEquals("true",js(scenario,"(function(){var v=document.querySelector('video'),r=v.getBoundingClientRect();return Math.abs(r.width-innerWidth)<3&&Math.abs(r.height-innerHeight)<3&&getComputedStyle(v).objectFit==='contain'})()"));
+            assertEquals("true",js(scenario,"(function(){var v=document.querySelector('video');for(var i=0;i<10;i++)v.pause();return !v.paused})()"));
             double p1=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
             SystemClock.sleep(2000);
             double p2=Double.parseDouble(js(scenario,"document.querySelector('video').currentTime"));
             assertTrue("Playback advances in PiP",p2>p1);
+            js(scenario,"window.__ylMediaCommand('pause',0);true");waitFor(scenario,"document.querySelector('video').paused");
+            js(scenario,"window.__ylMediaCommand('play',0);true");waitFor(scenario,"!document.querySelector('video').paused");
             target.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean("pip",false).commit();
             target.startActivity(new android.content.Intent(target,MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
             for(int i=0;i<20&&pip.get();i++){SystemClock.sleep(500);scenario.onActivity(a->pip.set(a.isInPictureInPictureMode()));}
