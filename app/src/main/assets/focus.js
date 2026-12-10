@@ -8,6 +8,7 @@
   window.__ylApply = function () {
     var options = window.__ylOptions || {};
     var rules = [];
+    rules.push('ytm-app-banner', 'ytm-open-app-button', 'ytm-companion-ad-renderer', 'ytm-promoted-sparkles-web-renderer', 'ytm-display-ad-renderer', 'ytm-ad-slot-renderer', 'ytm-statement-banner-renderer', 'ytm-mealbar-promo-renderer', '.ytm-app-promo', '[class*="open-app-banner"]', '[class*="app-promo"]', 'a[href*="intent://"]');
     if (options.shorts) rules.push(
       'ytm-reel-shelf-renderer', 'ytm-shorts-lockup-view-model',
       'ytm-shorts-lockup-view-model-v2', 'ytm-pivot-bar-item-renderer[tab-identifier="shorts"]',
@@ -35,12 +36,15 @@
       lastPath = location.pathname;
       location.replace('/');
     }
+    // Best-effort ad UI skipping: YouTube can change its player implementation.
+    var skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[aria-label="Skip Ads"], button[aria-label="Skip ad"]');
+    if (skip) skip.click();
     if (options.autoplay) {
       var autoplay = document.querySelector('[aria-label="Autoplay is on"]');
       if (autoplay) autoplay.click();
     }
   };
   document.addEventListener('yt-navigate-finish', window.__ylApply);
-  setInterval(window.__ylApply, 2000);
+  setInterval(window.__ylApply, 1200);
   window.__ylApply();
 })();
