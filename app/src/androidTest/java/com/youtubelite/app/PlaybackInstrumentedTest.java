@@ -1,0 +1,61 @@
+package com.youtubelite.app;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.os.SystemClock;
+import android.webkit.WebView;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.*;
+import java.lang.reflect.Field;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+@RunWith(AndroidJUnit4.class)
+public class PlaybackInstrumentedTest {
+    private Object field(MainActivity a,String name){
+        try{Field f=MainActivity.class.getDeclaredField(name);f.setAccessible(true);return f.get(a);}
+        catch(Exception e){throw new AssertionError(e);}
+    }
+    private String js(ActivityScenario<MainActivity> scenario,String source)throws Exception{
+        AtomicReference<String> result=new AtomicReference<>();CountDownLatch done=new CountDownLatch(1);
+        scenario.onActivity(a->((WebView)field(a,"web")).evaluateJavascript(source,v->{result.set(v);done.countDown();}));
+        assertTrue("WebView JavaScript response",done.await(10,TimeUnit.SECONDS));return result.get();
+    }
+    private void waitFor(ActivityScenario<MainActivity> scenario,String expr)throws Exception{
+        for(int i=0;i<40;i++){if("true".equals(js(scenario,expr)))return;SystemClock.sleep(500);}
+        fail("Timed out: "+expr);
+    }
+    @Test public void aspectRatioBounds(){
+        assertEquals(new android.util.Rational(16,9),MainActivity.safeAspectRatio(1920,1080));
+        assertEquals(new android.util.Rational(9,16),MainActivity.safeAspectRatio(1080,1920));
+        assertEquals(new android.util.Rational(239,100),MainActivity.safeAspectRatio(10000,10));
+    }
+    @Test public void webViewMediaSessionAndPipLayout()throws Exception{
+        Instrumentation inst=InstrumentationRegistry.getInstrumentation();
+        Context target=inst.getTargetContext();
+        target.getSharedPreferences("settings",Context.MODE_PRIVATE).edit().putBoolean("tipShown",true).putBoolean("pip",false).putBoolean("background",true).commit();
+        byte[] clip;
+        try(java.io.InputStream in=inst.getContext().getAssets().open("fixture.webm");java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
+            byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);clip=out.toByteArray();
+        }
+        String html="<html><head><title>Fixture - YouTube</title></head><body><div style='width:120px;height:70px;overflow:hidden;transform:translateX(10px)'><video autoplay loop muted style='width:320px;height:180px' src='data:video/webm;base64,"+android.util.Base64.encodeToString(clip,android.util.Base64.NO_WRAP)+"'></video></div><p>Other content</p></body></html>";
+        try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(MainActivity.class)){
+            scenario.onActivity(a->((WebView)field(a,"web")).loadDataWithBaseURL("https://m.youtube.com/watch?v=fixture",html,"text/html","UTF-8",null));
+            waitFor(scenario,"!!window.__ylMediaCommand && !!window.__ylPipLayout && !!document.querySelector('video') && document.querySelector('video').readyState>=2");
+            js(scenario,"document.querySelector('video').play();true");waitFor(scenario,"!document.querySelector('video').paused");
+            SystemClock.sleep(2500);
+            scenario.onActivity(a->{MediaSession session=(MediaSession)field(a,"mediaSession");assertTrue(session.isActive());assertEquals(PlaybackState.STATE_PLAYING,session.getController().getPlaybackState().getState());session.getController().getTransportControls().pause();});
+            waitFor(scenario,"document.querySelector('video').paused");
+            scenario.onActivity(a->((MediaSession)field(a,"mediaSession")).getController().getTransportControls().play());
+            waitFor(scenario,"!document.querySelector('video').paused");
+            assertEquals("true",js(scenario,"window.__ylPipLayout(true);(function(){var v=document.querySelector('video'),r=v.getBoundingClientRect();return Math.abs(r.width-innerWidth)<3&&Math.abs(r.height-innerHeight)<3&&getComputedStyle(v).objectFit==='contain'&&getComputedStyle(v.parentElement).overflow==='visible'})()"));
+            assertEquals("true",js(scenario,"window.__ylPipLayout(false);!document.documentElement.classList.contains('yl-pip')&&!document.querySelector('video').classList.contains('yl-pip-video')"));
+        }
+    }
+}

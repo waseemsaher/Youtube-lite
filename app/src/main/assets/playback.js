@@ -41,6 +41,15 @@
     }
     state();
   }
+  window.__ylMediaCommand=function(command,value){
+    var v=document.querySelector('video');if(!v)return;
+    if(command==='pause'){wanted=false;attempts=0;v.pause();send('user-paused');}
+    else if(command==='play'){wanted=true;attempts=0;Promise.resolve(v.play()).catch(function(){wanted=false;send('recovery-failed');});}
+    else if(command==='seek'||command==='relative'){
+      var pos=command==='relative'?v.currentTime+value:value;
+      v.currentTime=Math.max(0,Math.min(Number.isFinite(v.duration)?v.duration:Infinity,pos));
+    }
+  };
   window.__ylSetNativeBackground=function(enabled){nativeBackground=enabled; if(!enabled){attempts=0;} if(enabled&&bound&&!bound.paused)wanted=true;};
   try{
     if(hiddenGetter&&hiddenGetter.get)Object.defineProperty(document,'hidden',{configurable:true,get:function(){return window.__ylBackground&&wanted?false:hiddenGetter.get.call(document);}});

@@ -41,3 +41,10 @@ assert.equal(tasks.length,0);
 assert.ok(src.includes('onPictureInPictureRequested'));
 assert.ok(src.includes('Playback diagnostics'));
 console.log('JavaScript syntax and playback state, scoped ad metadata and hidden reload tests passed.');
+
+video.pause=()=>{video.paused=true;listeners.pause();};
+video.paused=false;listeners.play();p.__ylSetNativeBackground(true);
+p.__ylMediaCommand('pause',0);assert.equal(video.paused,true);assert.equal(tasks.length,0);
+p.__ylMediaCommand('play',0);assert.equal(video.paused,false);
+video.currentTime=20;video.duration=100;p.__ylMediaCommand('relative',-10);assert.equal(video.currentTime,10);
+console.log('Native media command regression tests passed.');
