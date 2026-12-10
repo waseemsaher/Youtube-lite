@@ -51,6 +51,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Generate offline video fixture
         run: |
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           mkdir -p app/src/androidTest/assets
           ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440:sample_rate=44100 -t 45 -c:v libvpx -b:v 100k -c:a libvorbis -b:a 32k app/src/androidTest/assets/fixture.webm
       - uses: reactivecircus/android-emulator-runner@v2
